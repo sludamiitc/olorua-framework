@@ -7,7 +7,7 @@ import gl "vendor:OpenGL"
 import im_sdl3 "vendor:imgui/backends/sdl3"
 import s3 "vendor:sdl3"
 import "config"
-import "engine"
+import "sim"
 import "gui"
 import "log"
 
@@ -54,14 +54,14 @@ main :: proc() {
 	if !config.load_config() {
 		fmt.eprintln("运行配置载入失败:", config.get_error())
 	}
-	if !engine.init_runtime() {
+	if !sim.init_runtime() {
 		fmt.eprintln("推理运行时初始化失败")
 		return
 	}
 
 	if !gui.init_gui(window, gl_context) {
 		fmt.eprintln("GUI 初始化失败")
-		engine.shutdown_runtime()
+		sim.shutdown_runtime()
 		config.destroy_config()
 		log.deinit_log()
 		s3.GL_DestroyContext(gl_context)
@@ -88,7 +88,7 @@ main :: proc() {
 	}
 
 	gui.destroy_gui()
-	engine.shutdown_runtime()
+	sim.shutdown_runtime()
 	config.destroy_config()
 	log.deinit_log()
 	s3.GL_DestroyContext(gl_context)

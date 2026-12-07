@@ -1,9 +1,5 @@
-package command
-
+package sim
 import "core:strings"
-import "../framework"
-import "../model"
-
 Kind :: enum {
 	ChangeStatement,
 	ChangeRule,
@@ -23,16 +19,19 @@ Kind :: enum {
 	AddSystem,
 	RemoveSystem,
 	SetFrameworkParameter,
+	SetSystemFailure,
+	InjectEvent,
+	AdvanceClock,
 }
 
 Indexed_Param :: struct {
 	index : i32 `json:"index"`,
-	param : model.Param `json:"param"`,
+	param : Param `json:"param"`,
 }
 
 Indexed_Event :: struct {
 	index : i32 `json:"index"`,
-	event : model.SystemEvent `json:"event"`,
+	event : SystemEvent `json:"event"`,
 }
 
 Command :: struct {
@@ -47,99 +46,106 @@ Command :: struct {
 	time_clock : f64 `json:"time_clock"`,
 	system_id : string `json:"system_id,omitempty"`,
 	description : string `json:"description,omitempty"`,
-	params : []model.Param `json:"params,omitempty"`,
+	params : []Param `json:"params,omitempty"`,
 	remove_names : []string `json:"remove_names,omitempty"`,
-	assigned_events : []model.SystemEvent `json:"assigned_events,omitempty"`,
-	event : model.SystemEvent `json:"event"`,
-	delta_param : model.Param `json:"delta_param"`,
-	system : framework.System `json:"system"`,
-	framework_param : model.FrameworkParameter `json:"framework_param"`,
+	assigned_events : []SystemEvent `json:"assigned_events,omitempty"`,
+	event : SystemEvent `json:"event"`,
+	delta_param : Param `json:"delta_param"`,
+	system : System `json:"system"`,
+	framework_param : FrameworkParameter `json:"framework_param"`,
+	failed : bool `json:"failed"`,
+	reason : string `json:"reason,omitempty"`,
 
 	old_statement : string `json:"old_statement,omitempty"`,
 	old_rule : string `json:"old_rule,omitempty"`,
 	old_description : string `json:"old_description,omitempty"`,
 	old_system_id : string `json:"old_system_id,omitempty"`,
 	old_time_clock : f64 `json:"old_time_clock"`,
-	old_params : [dynamic]model.Param `json:"old_params,omitempty"`,
+	old_params : [dynamic]Param `json:"old_params,omitempty"`,
 	added_params : [dynamic]string `json:"added_params,omitempty"`,
 	removed_params : [dynamic]Indexed_Param `json:"removed_params,omitempty"`,
 	removed_events : [dynamic]Indexed_Event `json:"removed_events,omitempty"`,
-	old_delta_param : model.Param `json:"old_delta_param"`,
+	old_delta_param : Param `json:"old_delta_param"`,
 	added_delta_name : string `json:"added_delta_name,omitempty"`,
-	removed_system : framework.System `json:"removed_system"`,
-	old_framework_param : model.FrameworkParameter `json:"old_framework_param"`,
+	removed_system : System `json:"removed_system"`,
+	old_framework_param : FrameworkParameter `json:"old_framework_param"`,
+	old_failed : bool `json:"old_failed"`,
+	old_reason : string `json:"old_reason,omitempty"`,
 
 	applied : bool `json:"-"`,
 }
 
-clone_param :: proc(param : model.Param, allocator := context.allocator) -> model.Param {
-	return model.Param{param = strings.clone(param.param, allocator), value = param.value}
+clone_param :: proc(param : Param, allocator := context.allocator) -> Param {
+	return Param{param = strings.clone(param.param, allocator), value = param.value}
 }
 
-clone_params :: proc(params : []model.Param, allocator := context.allocator) -> []model.Param {
+clone_params :: proc(params : []Param, allocator := context.allocator) -> []Param {
 	if len(params) == 0 {
 		return nil
 	}
-	cloned := make([]model.Param, len(params), allocator)
+	cloned := make([]Param, len(params), allocator)
 	for param, index in params {
 		cloned[index] = clone_param(param, allocator)
 	}
 	return cloned
 }
 
-destroy_params :: proc(params : []model.Param, allocator := context.allocator) {
+destroy_params :: proc(params : []Param, allocator := context.allocator) {
 	for &param in params {
 		delete(param.param, allocator)
 	}
 	delete(params, allocator)
 }
 
-clone_event :: proc(event : model.SystemEvent, allocator := context.allocator) -> model.SystemEvent {
-	return model.SystemEvent{
+clone_event :: proc(event : SystemEvent, allocator := context.allocator) -> SystemEvent {
+	return SystemEvent{
 		delta_parameters = clone_params(event.delta_parameters, allocator),
 		event_description = strings.clone(event.event_description, allocator),
 	}
 }
 
-destroy_event :: proc(event : ^model.SystemEvent, allocator := context.allocator) {
+destroy_event :: proc(event : ^SystemEvent, allocator := context.allocator) {
 	destroy_params(event.delta_parameters, allocator)
 	delete(event.event_description, allocator)
 	event^ = {}
 }
 
-clone_event_list :: proc(events : []model.SystemEvent, allocator := context.allocator) -> []model.SystemEvent {
+clone_event_list :: proc(events : []SystemEvent, allocator := context.allocator) -> []SystemEvent {
 	if len(events) == 0 {
 		return nil
 	}
-	cloned := make([]model.SystemEvent, len(events), allocator)
+	cloned := make([]SystemEvent, len(events), allocator)
 	for event, index in events {
 		cloned[index] = clone_event(event, allocator)
 	}
 	return cloned
 }
 
-destroy_event_list :: proc(events : []model.SystemEvent, allocator := context.allocator) {
+destroy_event_list :: proc(events : []SystemEvent, allocator := context.allocator) {
 	for &event in events {
 		destroy_event(&event, allocator)
 	}
 	delete(events, allocator)
 }
 
-clone_system :: proc(system : framework.System, allocator := context.allocator) -> framework.System {
-	return framework.System{
+clone_system :: proc(system : System, allocator := context.allocator) -> System {
+	return System{
 		system_id = strings.clone(system.system_id, allocator),
 		rule = strings.clone(system.rule, allocator),
 		time_clock = system.time_clock,
 		parameters = clone_params(system.parameters, allocator),
 		statement = strings.clone(system.statement, allocator),
 		events = clone_event_list(system.events, allocator),
+		failed = system.failed,
+		failure_reason = strings.clone(system.failure_reason, allocator),
 	}
 }
 
-destroy_system :: proc(system : ^framework.System, allocator := context.allocator) {
+destroy_system :: proc(system : ^System, allocator := context.allocator) {
 	delete(system.system_id, allocator)
 	delete(system.rule, allocator)
 	delete(system.statement, allocator)
+	delete(system.failure_reason, allocator)
 	destroy_params(system.parameters, allocator)
 	destroy_event_list(system.events, allocator)
 	system^ = {}
@@ -172,6 +178,10 @@ clone_command :: proc(cmd : Command, allocator := context.allocator) -> Command 
 		old_delta_param = clone_param(cmd.old_delta_param, allocator),
 		removed_system = clone_system(cmd.removed_system, allocator),
 		old_framework_param = cmd.old_framework_param,
+		failed = cmd.failed,
+		reason = strings.clone(cmd.reason, allocator),
+		old_failed = cmd.old_failed,
+		old_reason = strings.clone(cmd.old_reason, allocator),
 		applied = cmd.applied,
 	}
 	if len(cmd.remove_names) > 0 {
@@ -242,10 +252,12 @@ destroy_command :: proc(cmd : ^Command, allocator := context.allocator) {
 	delete(cmd.old_delta_param.param, allocator)
 	destroy_system(&cmd.removed_system, allocator)
 	delete(cmd.added_delta_name, allocator)
+	delete(cmd.reason, allocator)
+	delete(cmd.old_reason, allocator)
 	cmd^ = {}
 }
 
-param_index :: proc(parameters : []model.Param, name : string) -> (index : int, found : bool) {
+param_index :: proc(parameters : []Param, name : string) -> (index : int, found : bool) {
 	for &param, i in parameters {
 		if param.param == name {
 			return i, true
@@ -254,7 +266,7 @@ param_index :: proc(parameters : []model.Param, name : string) -> (index : int, 
 	return 0, false
 }
 
-event_delta_index :: proc(event : ^model.SystemEvent, name : string) -> (index : int, found : bool) {
+event_delta_index :: proc(event : ^SystemEvent, name : string) -> (index : int, found : bool) {
 	for &param, i in event.delta_parameters {
 		if param.param == name {
 			return i, true
@@ -263,11 +275,11 @@ event_delta_index :: proc(event : ^model.SystemEvent, name : string) -> (index :
 	return 0, false
 }
 
-valid_system :: proc(fw : ^framework.Framework, index : i32) -> bool {
+valid_system :: proc(fw : ^Framework, index : i32) -> bool {
 	return index >= 0 && int(index) < len(fw.systems)
 }
 
-insert_param :: proc(system : ^framework.System, index : int, param : model.Param) {
+insert_param :: proc(system : ^System, index : int, param : Param) {
 	at := index
 	if at < 0 {
 		at = 0
@@ -275,7 +287,7 @@ insert_param :: proc(system : ^framework.System, index : int, param : model.Para
 	if at > len(system.parameters) {
 		at = len(system.parameters)
 	}
-	parameters := make([]model.Param, len(system.parameters) + 1)
+	parameters := make([]Param, len(system.parameters) + 1)
 	copy(parameters[:at], system.parameters[:at])
 	parameters[at] = param
 	copy(parameters[at + 1:], system.parameters[at:])
@@ -283,7 +295,7 @@ insert_param :: proc(system : ^framework.System, index : int, param : model.Para
 	system.parameters = parameters
 }
 
-insert_event :: proc(system : ^framework.System, index : int, event : model.SystemEvent) {
+insert_event :: proc(system : ^System, index : int, event : SystemEvent) {
 	at := index
 	if at < 0 {
 		at = 0
@@ -291,7 +303,7 @@ insert_event :: proc(system : ^framework.System, index : int, event : model.Syst
 	if at > len(system.events) {
 		at = len(system.events)
 	}
-	events := make([]model.SystemEvent, len(system.events) + 1)
+	events := make([]SystemEvent, len(system.events) + 1)
 	copy(events[:at], system.events[:at])
 	events[at] = event
 	copy(events[at + 1:], system.events[at:])
@@ -299,7 +311,7 @@ insert_event :: proc(system : ^framework.System, index : int, event : model.Syst
 	system.events = events
 }
 
-insert_delta_param :: proc(event : ^model.SystemEvent, index : int, param : model.Param) {
+insert_delta_param :: proc(event : ^SystemEvent, index : int, param : Param) {
 	at := index
 	if at < 0 {
 		at = 0
@@ -307,7 +319,7 @@ insert_delta_param :: proc(event : ^model.SystemEvent, index : int, param : mode
 	if at > len(event.delta_parameters) {
 		at = len(event.delta_parameters)
 	}
-	parameters := make([]model.Param, len(event.delta_parameters) + 1)
+	parameters := make([]Param, len(event.delta_parameters) + 1)
 	copy(parameters[:at], event.delta_parameters[:at])
 	parameters[at] = param
 	copy(parameters[at + 1:], event.delta_parameters[at:])
@@ -315,9 +327,30 @@ insert_delta_param :: proc(event : ^model.SystemEvent, index : int, param : mode
 	event.delta_parameters = parameters
 }
 
-apply :: proc(fw : ^framework.Framework, cmd : ^Command) -> bool {
+command_apply :: proc(fw : ^Framework, cmd : ^Command) -> bool {
 	if cmd == nil || cmd.applied {
 		return false
+	}
+
+	if cmd.kind == .AdvanceClock {
+		for &system in fw.systems {
+			system.time_clock += cmd.time_clock
+		}
+		cmd.applied = true
+		return true
+	}
+
+	if cmd.kind == .InjectEvent {
+		if cmd.target_index < 0 || int(cmd.target_index) >= len(fw.systems) {
+			return false
+		}
+		target := &fw.systems[cmd.target_index]
+		for &event in cmd.assigned_events {
+			append_event(target, clone_event(event))
+		}
+		cmd.old_time_clock = f64(len(cmd.assigned_events))
+		cmd.applied = true
+		return true
 	}
 
 	if cmd.kind == .SetFrameworkParameter {
@@ -332,7 +365,7 @@ apply :: proc(fw : ^framework.Framework, cmd : ^Command) -> bool {
 		if at < 0 || at > len(fw.systems) {
 			at = len(fw.systems)
 		}
-		framework.append_system(fw, clone_system(cmd.system), at)
+		append_system(fw, clone_system(cmd.system), at)
 		cmd.system_index = i32(at)
 		cmd.applied = true
 		return true
@@ -343,7 +376,7 @@ apply :: proc(fw : ^framework.Framework, cmd : ^Command) -> bool {
 			return false
 		}
 		cmd.removed_system = clone_system(fw.systems[cmd.system_index])
-		framework.remove_system(fw, int(cmd.system_index))
+		remove_system(fw, int(cmd.system_index))
 		cmd.applied = true
 		return true
 	}
@@ -354,6 +387,13 @@ apply :: proc(fw : ^framework.Framework, cmd : ^Command) -> bool {
 	system := &fw.systems[cmd.system_index]
 
 	#partial switch cmd.kind {
+	case .SetSystemFailure:
+		cmd.old_failed = system.failed
+		delete(cmd.old_reason)
+		cmd.old_reason = strings.clone(system.failure_reason)
+		system.failed = cmd.failed
+		delete(system.failure_reason)
+		system.failure_reason = strings.clone(cmd.reason)
 	case .ChangeStatement:
 		cmd.old_statement = strings.clone(system.statement)
 		delete(system.statement)
@@ -374,7 +414,7 @@ apply :: proc(fw : ^framework.Framework, cmd : ^Command) -> bool {
 			for &param in cmd.params {
 				index, found := param_index(system.parameters, param.param)
 				if found {
-					append(&cmd.old_params, model.Param{
+					append(&cmd.old_params, Param{
 						param = strings.clone(param.param),
 						value = system.parameters[index].value,
 					})
@@ -385,14 +425,14 @@ apply :: proc(fw : ^framework.Framework, cmd : ^Command) -> bool {
 			for &param in cmd.params {
 				index, found := param_index(system.parameters, param.param)
 				if found {
-					append(&cmd.old_params, model.Param{
+					append(&cmd.old_params, Param{
 						param = strings.clone(param.param),
 						value = system.parameters[index].value,
 					})
 					system.parameters[index].value = param.value
 				} else {
 					append(&cmd.added_params, strings.clone(param.param))
-					framework.append_param(system, clone_param(param))
+					append_param(system, clone_param(param))
 				}
 			}
 		}
@@ -404,18 +444,18 @@ apply :: proc(fw : ^framework.Framework, cmd : ^Command) -> bool {
 					index = i32(index),
 					param = clone_param(system.parameters[index]),
 				})
-				framework.remove_param(system, index)
+				remove_param(system, index)
 			}
 		}
 	case .AddEvent:
-		framework.append_event(system, clone_event(cmd.event))
+		append_event(system, clone_event(cmd.event))
 	case .RemoveEvent:
 		if cmd.event_index >= 0 && int(cmd.event_index) < len(system.events) {
 			append(&cmd.removed_events, Indexed_Event{
 				index = cmd.event_index,
 				event = clone_event(system.events[cmd.event_index]),
 			})
-			framework.remove_event(system, int(cmd.event_index))
+			remove_event(system, int(cmd.event_index))
 		}
 	case .ChangeEventDescription:
 		if cmd.event_index >= 0 && int(cmd.event_index) < len(system.events) {
@@ -434,7 +474,7 @@ apply :: proc(fw : ^framework.Framework, cmd : ^Command) -> bool {
 					event.delta_parameters[index].value = cmd.delta_param.value
 				} else if cmd.kind == .AddDeltaParam {
 					cmd.added_delta_name = strings.clone(cmd.delta_param.param)
-					framework.append_delta_param(event, clone_param(cmd.delta_param))
+					append_delta_param(event, clone_param(cmd.delta_param))
 				}
 			}
 		}
@@ -443,14 +483,14 @@ apply :: proc(fw : ^framework.Framework, cmd : ^Command) -> bool {
 			event := &system.events[cmd.event_index]
 			if cmd.delta_index >= 0 && int(cmd.delta_index) < len(event.delta_parameters) {
 				cmd.old_delta_param = clone_param(event.delta_parameters[cmd.delta_index])
-				framework.remove_delta_param(event, int(cmd.delta_index))
+				remove_delta_param(event, int(cmd.delta_index))
 			}
 		}
 	case .AssignEvent:
 		if cmd.target_index >= 0 && int(cmd.target_index) < len(fw.systems) {
 			target := &fw.systems[cmd.target_index]
 			for &event in cmd.assigned_events {
-				framework.append_event(target, clone_event(event))
+				append_event(target, clone_event(event))
 			}
 		}
 	case .ConsumeEvent:
@@ -471,30 +511,48 @@ apply :: proc(fw : ^framework.Framework, cmd : ^Command) -> bool {
 	return true
 }
 
-undo :: proc(fw : ^framework.Framework, cmd : ^Command) -> bool {
+command_undo :: proc(fw : ^Framework, cmd : ^Command) -> bool {
 	if cmd == nil || !cmd.applied {
 		return false
 	}
 
 	#partial switch cmd.kind {
+	case .AdvanceClock:
+		for &system in fw.systems {
+			system.time_clock -= cmd.time_clock
+		}
+	case .InjectEvent:
+		if cmd.target_index >= 0 && int(cmd.target_index) < len(fw.systems) {
+			target := &fw.systems[cmd.target_index]
+			for _ in 0 ..< len(cmd.assigned_events) {
+				if len(target.events) == 0 {
+					break
+				}
+				remove_event(target, len(target.events) - 1)
+			}
+		}
 	case .SetFrameworkParameter:
 		fw.framework_param = cmd.old_framework_param
 	case .AddSystem:
 		if valid_system(fw, cmd.system_index) {
-			framework.remove_system(fw, int(cmd.system_index))
+			remove_system(fw, int(cmd.system_index))
 		}
 	case .RemoveSystem:
 		at := int(cmd.system_index)
 		if at < 0 || at > len(fw.systems) {
 			at = len(fw.systems)
 		}
-		framework.append_system(fw, clone_system(cmd.removed_system), at)
+		append_system(fw, clone_system(cmd.removed_system), at)
 	case:
 		if !valid_system(fw, cmd.system_index) {
 			return false
 		}
 		system := &fw.systems[cmd.system_index]
 		#partial switch cmd.kind {
+		case .SetSystemFailure:
+			system.failed = cmd.old_failed
+			delete(system.failure_reason)
+			system.failure_reason = strings.clone(cmd.old_reason)
 		case .ChangeStatement:
 			delete(system.statement)
 			system.statement = strings.clone(cmd.old_statement)
@@ -517,7 +575,7 @@ undo :: proc(fw : ^framework.Framework, cmd : ^Command) -> bool {
 			for i := len(cmd.added_params) - 1; i >= 0; i -= 1 {
 				index, found := param_index(system.parameters, cmd.added_params[i])
 				if found {
-					framework.remove_param(system, index)
+					remove_param(system, index)
 				}
 			}
 		case .ChangeParam:
@@ -534,7 +592,7 @@ undo :: proc(fw : ^framework.Framework, cmd : ^Command) -> bool {
 				insert_param(system, int(item.index), clone_param(item.param))
 			}
 		case .AddEvent:
-			framework.remove_event(system, len(system.events) - 1)
+			remove_event(system, len(system.events) - 1)
 		case .RemoveEvent:
 			for i := len(cmd.removed_events) - 1; i >= 0; i -= 1 {
 				item := cmd.removed_events[i]
@@ -558,7 +616,7 @@ undo :: proc(fw : ^framework.Framework, cmd : ^Command) -> bool {
 				event := &system.events[cmd.event_index]
 				index, found := event_delta_index(event, cmd.added_delta_name)
 				if found {
-					framework.remove_delta_param(event, index)
+					remove_delta_param(event, index)
 				}
 			}
 		case .ChangeDeltaParam:
@@ -581,7 +639,7 @@ undo :: proc(fw : ^framework.Framework, cmd : ^Command) -> bool {
 					if len(target.events) == 0 {
 						break
 					}
-					framework.remove_event(target, len(target.events) - 1)
+					remove_event(target, len(target.events) - 1)
 				}
 			}
 		case .ConsumeEvent:

@@ -1,16 +1,10 @@
-package engine
-
+package sim
 import "core:fmt"
 import "core:strings"
 import "core:sync"
 import "core:thread"
 import "../agent"
-import "../command"
 import "../config"
-import "../framework"
-import "../history"
-import "../inference"
-
 Phase :: enum {
 	Idle,
 	Running,
@@ -23,12 +17,12 @@ System_Snapshot :: struct {
 	system_id : string,
 	statement : string,
 	time_clock : f64,
-	parameters : []inference.Param,
-	events : []inference.SystemEvent,
+	parameters : []Param,
+	events : []SystemEvent,
 	messages : []agent.Message,
 }
 
-Snapshot :: struct {
+Runtime_Snapshot :: struct {
 	version : u64,
 	phase : Phase,
 	round : u64,
@@ -36,7 +30,7 @@ Snapshot :: struct {
 	error : string,
 	framework_name : string,
 	systems : []System_Snapshot,
-	last_round : inference.Round_Report,
+	last_round : Step_Trace,
 }
 
 Command_Kind :: enum {
@@ -44,7 +38,7 @@ Command_Kind :: enum {
 	Start,
 }
 
-Command :: struct {
+Runtime_Command :: struct {
 	kind : Command_Kind,
 	delta : f64,
 	real_time_delta : f64,
@@ -55,17 +49,18 @@ Runtime :: struct {
 	name : string,
 	mutex : sync.Mutex,
 	cond : sync.Cond,
-	commands : [dynamic]Command,
+	commands : [dynamic]Runtime_Command,
 	shutdown_requested : bool,
 	stop_requested : bool,
 	busy : bool,
 	worker : ^thread.Thread,
-	ctx : inference.Context,
+	ctx : Context,
+	sim : ^Sim,
 	round : u64,
 	effort : agent.ReasoningEffort,
 	max_tokens : u32,
 	snapshot_mutex : sync.Mutex,
-	snapshot : Snapshot,
+	snapshot : Runtime_Snapshot,
 	snapshot_version : u64,
 }
 
@@ -119,17 +114,17 @@ runtime_busy :: proc(runtime : ^Runtime) -> bool {
 	return busy
 }
 
-capture_runtime :: proc(runtime : ^Runtime) -> (framework.Snapshot, bool) {
+capture_runtime :: proc(runtime : ^Runtime) -> (Snapshot, bool) {
 	if runtime == nil {
 		return {}, false
 	}
 	if runtime_busy(runtime) {
 		return {}, false
 	}
-	return framework.clone_framework(&runtime.ctx.framework), true
+	return state(runtime.sim), true
 }
 
-apply_runtime_command :: proc(runtime : ^Runtime, cmd : ^command.Command) -> bool {
+apply_runtime_command :: proc(runtime : ^Runtime, cmd : ^Command) -> bool {
 	if runtime == nil || cmd == nil {
 		return false
 	}
@@ -138,15 +133,13 @@ apply_runtime_command :: proc(runtime : ^Runtime, cmd : ^command.Command) -> boo
 		sync.mutex_unlock(&runtime.mutex)
 		return false
 	}
-	if !command.apply(&runtime.ctx.framework, cmd) {
+	if apply(runtime.sim, cmd, .User, runtime.round) != .Ok {
 		sync.mutex_unlock(&runtime.mutex)
 		return false
 	}
 	if cmd.kind == .AddSystem || cmd.kind == .RemoveSystem {
-		_ = inference.rebuild_sessions(&runtime.ctx, runtime.effort, runtime.max_tokens)
+		_ = rebuild_sessions(&runtime.ctx, snapshot_ptr(runtime.sim), runtime.effort, runtime.max_tokens)
 	}
-	round := runtime.round
-	history.append_command(&runtime.ctx.log, .User, round, cmd^)
 	cmd^ = {}
 	sync.mutex_unlock(&runtime.mutex)
 
@@ -161,7 +154,7 @@ export_runtime_log :: proc(runtime : ^Runtime, path : string) -> bool {
 	if runtime_busy(runtime) {
 		return false
 	}
-	return history.save_log(&runtime.ctx.log, path)
+	return save_log(runtime.sim, path)
 }
 
 runtime_snapshot_version :: proc(runtime : ^Runtime) -> u64 {
@@ -206,7 +199,7 @@ init_runtime :: proc() -> bool {
 
 	delete(apply_error)
 	apply_error = ""
-	inference.init_tools()
+	init_tools()
 	return true
 }
 
@@ -220,7 +213,7 @@ shutdown_runtime :: proc() {
 	default_runtime = nil
 	sync.mutex_unlock(&runtimes_mutex)
 
-	inference.deinit_tools()
+	deinit_tools()
 	delete(apply_error)
 	apply_error = ""
 }
@@ -243,16 +236,16 @@ set_apply_error :: proc(message : string) {
 	apply_error = strings.clone(message)
 }
 
-create_runtime :: proc(fw : ^framework.Framework, run_config : ^config.Run_Config) -> ^Runtime {
+create_runtime :: proc(fw : ^Framework, run_config : ^config.Run_Config) -> ^Runtime {
 	runtime := new(Runtime)
-	runtime.snapshot = Snapshot{phase = .Idle}
+	runtime.snapshot = Runtime_Snapshot{phase = .Idle}
 	runtime.snapshot_version = 1
 	runtime.name = strings.clone(fw.name)
 
 	effort, _ := config.reasoning_effort_from_string(run_config.reasoning_effort)
 	runtime.effort = effort
 	runtime.max_tokens = u32(run_config.max_tokens)
-	initialized := inference.init_inference(
+	initialized := init_inference(
 		&runtime.ctx,
 		fw,
 		run_config.model_name,
@@ -266,6 +259,16 @@ create_runtime :: proc(fw : ^framework.Framework, run_config : ^config.Run_Confi
 		free(runtime)
 		return nil
 	}
+
+	header := Log_Header{
+		model = run_config.model_name,
+		base_url = run_config.base_url,
+		reasoning_effort = run_config.reasoning_effort,
+		max_tokens = int(run_config.max_tokens),
+		tool_round_limit = MAX_TOOL_ROUNDS,
+	}
+	runtime.sim = open(fw, header)
+	bind(runtime.sim, generate, &runtime.ctx)
 
 	runtime.snapshot.framework_name = strings.clone(fw.name)
 	runtime.worker = thread.create_and_start_with_data(runtime, runtime_worker)
@@ -292,14 +295,15 @@ destroy_runtime_internal :: proc(runtime : ^Runtime) {
 	runtime.stop_requested = true
 	sync.cond_broadcast(&runtime.cond)
 	sync.mutex_unlock(&runtime.mutex)
-	inference.cancel_wait(&runtime.ctx)
+	cancel_wait(&runtime.ctx)
 
 	if runtime.worker != nil {
 		thread.destroy(runtime.worker)
 		runtime.worker = nil
 	}
 
-	inference.destroy_inference(&runtime.ctx)
+	destroy_inference(&runtime.ctx)
+	close(runtime.sim)
 
 	sync.mutex_lock(&runtime.snapshot_mutex)
 	destroy_snapshot_contents(&runtime.snapshot)
@@ -338,14 +342,14 @@ default_runtime_busy :: proc() -> bool {
 	return busy
 }
 
-apply_framework :: proc(fw : ^framework.Framework, run_config : ^config.Run_Config) -> bool {
+apply_framework :: proc(fw : ^Framework, run_config : ^config.Run_Config) -> bool {
 	clear_apply_error()
 	if default_runtime_busy() {
 		set_apply_error("推理正在进行，无法应用框架")
 		return false
 	}
-	if !framework.validate_framework(fw) {
-		set_apply_error(framework.get_error())
+	if !validate_framework(fw) {
+		set_apply_error(get_error())
 		return false
 	}
 	if !config.validate_config(run_config) {
@@ -380,7 +384,7 @@ remove_runtime :: proc(runtime : ^Runtime) {
 	}
 }
 
-capture_runtime_framework :: proc(out : ^framework.Framework) -> bool {
+capture_runtime_framework :: proc(out : ^Framework) -> bool {
 	clear_apply_error()
 	if default_runtime == nil {
 		set_apply_error("尚未创建运行时")
@@ -391,12 +395,12 @@ capture_runtime_framework :: proc(out : ^framework.Framework) -> bool {
 		return false
 	}
 
-	framework.destroy_framework(out)
-	out^ = framework.clone_framework(&default_runtime.ctx.framework)
+	destroy_framework(out)
+	out^ = state(default_runtime.sim)
 	return true
 }
 
-apply_runtime_state :: proc(fw : ^framework.Framework) -> bool {
+apply_runtime_state :: proc(fw : ^Framework) -> bool {
 	clear_apply_error()
 	if default_runtime == nil {
 		set_apply_error("尚未创建运行时")
@@ -407,19 +411,19 @@ apply_runtime_state :: proc(fw : ^framework.Framework) -> bool {
 		return false
 	}
 	runtime := default_runtime
-	if len(fw.systems) != len(runtime.ctx.framework.systems) {
+	live := snapshot_ptr(runtime.sim)
+	if len(fw.systems) != len(live.systems) {
 		set_apply_error("运行实例的系统数量不一致")
 		return false
 	}
 	for &system, index in fw.systems {
-		if system.system_id != runtime.ctx.framework.systems[index].system_id {
+		if system.system_id != live.systems[index].system_id {
 			set_apply_error(fmt.aprintf("运行实例系统顺序不一致: %s", system.system_id))
 			return false
 		}
 	}
 
-	framework.destroy_framework(&runtime.ctx.framework)
-	runtime.ctx.framework = framework.clone_framework(fw)
+	reset(runtime.sim, fw)
 	if len(runtime.ctx.sessions) != len(fw.systems) {
 		set_apply_error("运行实例的会话数量不一致")
 		return false
@@ -456,7 +460,7 @@ request_runtime_step :: proc(runtime : ^Runtime, delta : f64, real_time_delta : 
 	if runtime.shutdown_requested {
 		return
 	}
-	append(&runtime.commands, Command{kind = .Step, delta = delta, real_time_delta = real_time_delta})
+	append(&runtime.commands, Runtime_Command{kind = .Step, delta = delta, real_time_delta = real_time_delta})
 	sync.cond_signal(&runtime.cond)
 }
 
@@ -466,7 +470,7 @@ request_runtime_start :: proc(runtime : ^Runtime, delta : f64, real_time_delta :
 	if runtime.shutdown_requested {
 		return
 	}
-	append(&runtime.commands, Command{kind = .Start, delta = delta, real_time_delta = real_time_delta})
+	append(&runtime.commands, Runtime_Command{kind = .Start, delta = delta, real_time_delta = real_time_delta})
 	sync.cond_signal(&runtime.cond)
 }
 
@@ -476,7 +480,7 @@ request_runtime_stop :: proc(runtime : ^Runtime) {
 		runtime.stop_requested = true
 	}
 	sync.mutex_unlock(&runtime.mutex)
-	inference.cancel_wait(&runtime.ctx)
+	cancel_wait(&runtime.ctx)
 }
 
 get_snapshot_version :: proc() -> u64 {
@@ -486,14 +490,14 @@ get_snapshot_version :: proc() -> u64 {
 	return sync.atomic_load(&default_runtime.snapshot_version)
 }
 
-copy_snapshot :: proc(out : ^Snapshot, allocator := context.allocator) {
+copy_snapshot :: proc(out : ^Runtime_Snapshot, allocator := context.allocator) {
 	if default_runtime == nil {
 		return
 	}
 	copy_runtime_snapshot(default_runtime, out, allocator)
 }
 
-copy_runtime_snapshot :: proc(runtime : ^Runtime, out : ^Snapshot, allocator := context.allocator) {
+copy_runtime_snapshot :: proc(runtime : ^Runtime, out : ^Runtime_Snapshot, allocator := context.allocator) {
 	sync.mutex_lock(&runtime.snapshot_mutex)
 	defer sync.mutex_unlock(&runtime.snapshot_mutex)
 
@@ -519,17 +523,17 @@ copy_runtime_snapshot :: proc(runtime : ^Runtime, out : ^Snapshot, allocator := 
 			target.system_id = strings.clone(source.system_id, allocator)
 			target.statement = strings.clone(source.statement, allocator)
 			target.time_clock = source.time_clock
-			target.parameters = framework.clone_params(source.parameters, allocator)
+			target.parameters = clone_params(source.parameters, allocator)
 			target.events = clone_system_events(source.events, allocator)
 			target.messages = agent.clone_messages(source.messages, allocator)
 		}
 	}
 
-	inference.destroy_round_report(&out.last_round, allocator)
-	out.last_round = inference.clone_round_report(snapshot.last_round, allocator)
+	destroy_step_trace(&out.last_round, allocator)
+	out.last_round = clone_step_trace(snapshot.last_round, allocator)
 }
 
-destroy_snapshot :: proc(out : ^Snapshot, allocator := context.allocator) {
+destroy_snapshot :: proc(out : ^Runtime_Snapshot, allocator := context.allocator) {
 	if out == nil {
 		return
 	}
@@ -539,7 +543,7 @@ destroy_snapshot :: proc(out : ^Snapshot, allocator := context.allocator) {
 		destroy_system_snapshot(&system, allocator)
 	}
 	delete(out.systems, allocator)
-	inference.destroy_round_report(&out.last_round, allocator)
+	destroy_step_trace(&out.last_round, allocator)
 	out^ = {}
 }
 
@@ -558,7 +562,7 @@ publish_round :: proc(
 	phase : Phase,
 	ok : bool,
 	error_message : string,
-	report : ^inference.Round_Report = nil,
+	report : ^Step_Trace = nil,
 ) {
 	sync.mutex_lock(&runtime.snapshot_mutex)
 	snapshot := &runtime.snapshot
@@ -574,7 +578,7 @@ publish_round :: proc(
 	}
 	delete(snapshot.systems)
 	snapshot.systems = nil
-	systems := runtime.ctx.framework.systems
+	systems := snapshot_ptr(runtime.sim).systems
 	if len(systems) > 0 {
 		snapshot.systems = make([]System_Snapshot, len(systems))
 		for &system, index in systems {
@@ -582,7 +586,7 @@ publish_round :: proc(
 			target.system_id = strings.clone(system.system_id)
 			target.statement = strings.clone(system.statement)
 			target.time_clock = system.time_clock
-			target.parameters = framework.clone_params(system.parameters)
+			target.parameters = clone_params(system.parameters)
 			target.events = clone_system_events(system.events)
 			if index < len(runtime.ctx.sessions) {
 				target.messages = clone_transcript(runtime.ctx.sessions[index].messages[:])
@@ -590,7 +594,7 @@ publish_round :: proc(
 		}
 	}
 	if report != nil {
-		inference.destroy_round_report(&snapshot.last_round)
+		destroy_step_trace(&snapshot.last_round)
 		snapshot.last_round = report^
 		report^ = {}
 	}
@@ -628,7 +632,7 @@ destroy_system_snapshot :: proc(system : ^System_Snapshot, allocator := context.
 	system^ = {}
 }
 
-destroy_snapshot_contents :: proc(snapshot : ^Snapshot) {
+destroy_snapshot_contents :: proc(snapshot : ^Runtime_Snapshot) {
 	delete(snapshot.error)
 	delete(snapshot.framework_name)
 	for &system in snapshot.systems {
@@ -636,17 +640,17 @@ destroy_snapshot_contents :: proc(snapshot : ^Snapshot) {
 	}
 	delete(snapshot.systems)
 	snapshot.systems = nil
-	inference.destroy_round_report(&snapshot.last_round)
+	destroy_step_trace(&snapshot.last_round)
 }
 
-clone_system_events :: proc(events : []inference.SystemEvent, allocator := context.allocator) -> []inference.SystemEvent {
+clone_system_events :: proc(events : []SystemEvent, allocator := context.allocator) -> []SystemEvent {
 	if len(events) == 0 {
 		return nil
 	}
-	cloned := make([]inference.SystemEvent, len(events), allocator)
+	cloned := make([]SystemEvent, len(events), allocator)
 	for &event, index in events {
-		cloned[index] = inference.SystemEvent{
-			delta_parameters = framework.clone_params(event.delta_parameters, allocator),
+		cloned[index] = SystemEvent{
+			delta_parameters = clone_params(event.delta_parameters, allocator),
 			event_description = strings.clone(event.event_description, allocator),
 		}
 	}
@@ -654,17 +658,18 @@ clone_system_events :: proc(events : []inference.SystemEvent, allocator := conte
 }
 
 run_step :: proc(runtime : ^Runtime, delta : f64, real_time_delta : f64) {
-	report : inference.Round_Report
-	defer inference.destroy_round_report(&report)
+	report : Step_Trace
+	defer destroy_step_trace(&report)
 	publish_phase(runtime, .Running)
 	runtime.round += 1
-	ok := inference.forward_inference(&runtime.ctx, delta, &report, real_time_delta, runtime.round)
+	result := step(runtime.sim, Step_Request{delta = delta, real_time_delta = real_time_delta, round = runtime.round}, &report)
+	ok := result.outcome == .Committed
 	error_message : string
 	if !ok {
 		error_message = fmt.aprintf("第 %d 轮推理失败", runtime.round)
 	}
 	defer delete(error_message)
-	inference.log_round_summary(runtime.id, runtime.name, runtime.round, &report)
+	log_round_summary(runtime.id, runtime.name, runtime.round, &report)
 	publish_round(runtime, .Idle, ok, error_message, &report)
 }
 
@@ -681,18 +686,19 @@ run_auto :: proc(runtime : ^Runtime, delta : f64, real_time_delta : f64) {
 			break
 		}
 
-		report : inference.Round_Report
+		report : Step_Trace
 		publish_phase(runtime, .Auto_Running)
 		runtime.round += 1
-		ok := inference.forward_inference(&runtime.ctx, delta, &report, real_time_delta, runtime.round)
+		result := step(runtime.sim, Step_Request{delta = delta, real_time_delta = real_time_delta, round = runtime.round}, &report)
+		ok := result.outcome == .Committed
 		delete(last_error)
 		last_error = ""
 		if !ok {
 			last_error = fmt.aprintf("第 %d 轮推理失败", runtime.round)
 		}
-		inference.log_round_summary(runtime.id, runtime.name, runtime.round, &report)
+		log_round_summary(runtime.id, runtime.name, runtime.round, &report)
 		publish_round(runtime, .Auto_Running, ok, last_error, &report)
-		inference.destroy_round_report(&report)
+		destroy_step_trace(&report)
 		last_ok = ok
 		if !ok {
 			break

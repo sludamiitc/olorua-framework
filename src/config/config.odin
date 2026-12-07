@@ -20,6 +20,10 @@ config : Run_Config
 config_loaded : bool
 last_error : string
 
+get_config :: proc() -> ^Run_Config {
+	return &config
+}
+
 get_error :: proc() -> string {
 	return last_error
 }

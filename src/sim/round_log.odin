@@ -1,14 +1,12 @@
-package inference
-
+package sim
 import "core:fmt"
 import "core:sync"
 import "core:time"
 import "core:time/timezone"
 import "../log"
-
 summary_mutex : sync.Mutex
 
-log_round_summary :: proc(instance_id : u64, instance_name : string, round : u64, report : ^Round_Report) {
+log_round_summary :: proc(instance_id : u64, instance_name : string, round : u64, report : ^Step_Trace) {
 	tokens := 0
 	for &system_trace in report.systems {
 		tokens += system_trace.total_tokens
@@ -38,9 +36,9 @@ log_round_summary :: proc(instance_id : u64, instance_name : string, round : u64
 	}
 
 	text := fmt.aprintf(
-		"[%02d:%02d:%02d] instance=%d name=%s round=%d status=%s elapsed=%.3f wait=%.3f tokens=%d\n",
+		"[%02d:%02d:%02d] instance=%d name=%s round=%d status=%s elapsed=%.3f tokens=%d\n",
 		hour, minute, second, instance_id, instance_name, round, status,
-		report.elapsed, report.wait_elapsed, tokens,
+		report.elapsed, tokens,
 	)
 
 	sync.mutex_lock(&summary_mutex)

@@ -5,14 +5,8 @@ import "core:os"
 import "core:strings"
 import "core:time"
 import im "vendor:imgui"
-import "../command"
 import "../config"
-import "../engine"
-import "../framework"
-import "../history"
-import "../inference"
-import "../model"
-
+import "../sim"
 clear_buffer :: proc(buf : []u8) {
 	for i in 0 ..< len(buf) {
 		buf[i] = 0
@@ -40,30 +34,30 @@ replace_string_from_buffer :: proc(dst : ^string, buf : []u8) {
 }
 
 refresh_libraries :: proc() {
-	snapshots, snapshot_ok := framework.list_entries(
-		framework.FRAMEWORK_DIR,
-		framework.FRAMEWORK_SUFFIX,
+	snapshots, snapshot_ok := sim.list_entries(
+		sim.FRAMEWORK_DIR,
+		sim.FRAMEWORK_SUFFIX,
 	)
 	if snapshot_ok {
-		framework.destroy_entries(state.snapshot_entries)
+		sim.destroy_entries(state.snapshot_entries)
 		state.snapshot_entries = snapshots
 		state.snapshot_selected = -1
 	} else {
-		log_line("读取快照库失败：%s", framework.get_error())
+		log_line("读取快照库失败：%s", sim.get_error())
 	}
 
-	logs, log_ok := framework.list_entries(history.LOG_DIR, history.LOG_SUFFIX)
+	logs, log_ok := sim.list_entries(sim.LOG_DIR, sim.LOG_SUFFIX)
 	if log_ok {
-		framework.destroy_entries(state.log_entries)
+		sim.destroy_entries(state.log_entries)
 		state.log_entries = logs
 		state.log_selected = -1
 	} else {
-		log_line("读取日志库失败：%s", framework.get_error())
+		log_line("读取日志库失败：%s", sim.get_error())
 	}
 }
 
 refresh_runtimes :: proc() {
-	engine.copy_runtime_infos(&state.runtimes)
+	sim.copy_runtime_infos(&state.runtimes)
 	found := false
 	for &info in state.runtimes {
 		if info.id == state.selected_runtime_id {
@@ -81,14 +75,14 @@ refresh_runtimes :: proc() {
 	}
 }
 
-selected_runtime :: proc() -> ^engine.Runtime {
+selected_runtime :: proc() -> ^sim.Runtime {
 	if state.selected_runtime_id == 0 {
 		return nil
 	}
-	return engine.find_runtime(state.selected_runtime_id)
+	return sim.find_runtime(state.selected_runtime_id)
 }
 
-selected_info :: proc() -> ^engine.Runtime_Info {
+selected_info :: proc() -> ^sim.Runtime_Info {
 	for &info in state.runtimes {
 		if info.id == state.selected_runtime_id {
 			return &info
@@ -103,13 +97,13 @@ select_runtime_view :: proc() {
 		state.fw_loaded = false
 		return
 	}
-	version := engine.runtime_snapshot_version(runtime)
-	engine.copy_runtime_snapshot(runtime, &state.snapshot)
+	version := sim.runtime_snapshot_version(runtime)
+	sim.copy_runtime_snapshot(runtime, &state.snapshot)
 	state.snapshot_version = version
 	state.selected_system = 0
-	captured, captured_ok := engine.capture_runtime(runtime)
+	captured, captured_ok := sim.capture_runtime(runtime)
 	if captured_ok {
-		framework.destroy_framework(&state.fw)
+		sim.destroy_framework(&state.fw)
 		state.fw = captured
 		state.fw_loaded = true
 	} else {
@@ -124,9 +118,9 @@ sync_selected_framework :: proc(force_buffers : bool = false) {
 		state.fw_loaded = false
 		return
 	}
-	captured, captured_ok := engine.capture_runtime(runtime)
+	captured, captured_ok := sim.capture_runtime(runtime)
 	if captured_ok {
-		framework.destroy_framework(&state.fw)
+		sim.destroy_framework(&state.fw)
 		state.fw = captured
 		state.fw_loaded = true
 		if force_buffers || !im.IsAnyItemActive() {
@@ -136,18 +130,18 @@ sync_selected_framework :: proc(force_buffers : bool = false) {
 }
 
 build_framework_from_snapshot :: proc() {
-	framework.destroy_framework(&state.fw)
-	state.fw = framework.Framework{name = strings.clone(state.snapshot.framework_name)}
+	sim.destroy_framework(&state.fw)
+	state.fw = sim.Framework{name = strings.clone(state.snapshot.framework_name)}
 	if len(state.snapshot.systems) > 0 {
-		state.fw.systems = make([]framework.System, len(state.snapshot.systems))
+		state.fw.systems = make([]sim.System, len(state.snapshot.systems))
 		for &source, index in state.snapshot.systems {
-			state.fw.systems[index] = framework.System{
+			state.fw.systems[index] = sim.System{
 				system_id = strings.clone(source.system_id),
 				rule = strings.clone(""),
 				time_clock = source.time_clock,
-				parameters = framework.clone_params(source.parameters),
+				parameters = sim.clone_params(source.parameters),
 				statement = strings.clone(source.statement),
-				events = engine.clone_system_events(source.events),
+				events = sim.clone_system_events(source.events),
 			}
 		}
 	}
@@ -169,13 +163,13 @@ apply_snapshot_state :: proc() {
 		delete(system.statement)
 		system.statement = strings.clone(source.statement)
 		system.time_clock = source.time_clock
-		inference.destroy_params(system.parameters)
-		system.parameters = framework.clone_params(source.parameters)
+		sim.destroy_params(system.parameters)
+		system.parameters = sim.clone_params(source.parameters)
 		for &event in system.events {
-			inference.destroy_human_system_event(&event)
+			sim.destroy_event(&event)
 		}
 		delete(system.events)
-		system.events = engine.clone_system_events(source.events)
+		system.events = sim.clone_system_events(source.events)
 	}
 	if !im.IsAnyItemActive() {
 		refresh_system_buffers()
@@ -240,31 +234,31 @@ refresh_event_buffers :: proc() {
 	}
 }
 
-make_param :: proc(name : string, value : f64) -> model.Param {
-	return model.Param{param = strings.clone(name), value = value}
+make_param :: proc(name : string, value : f64) -> sim.Param {
+	return sim.Param{param = strings.clone(name), value = value}
 }
 
-make_param_list :: proc(name : string, value : f64) -> []model.Param {
-	params := make([]model.Param, 1)
+make_param_list :: proc(name : string, value : f64) -> []sim.Param {
+	params := make([]sim.Param, 1)
 	params[0] = make_param(name, value)
 	return params
 }
 
-make_event :: proc(description : string) -> model.SystemEvent {
-	return model.SystemEvent{event_description = strings.clone(description)}
+make_event :: proc(description : string) -> sim.SystemEvent {
+	return sim.SystemEvent{event_description = strings.clone(description)}
 }
 
-submit_command :: proc(cmd : command.Command) {
+submit_command :: proc(cmd : sim.Command) {
 	runtime := selected_runtime()
 	if runtime == nil {
 		value := cmd
-		command.destroy_command(&value)
+		sim.destroy_command(&value)
 		log_line("没有选中的内存实例")
 		return
 	}
 	value := cmd
-	if !engine.apply_runtime_command(runtime, &value) {
-		command.destroy_command(&value)
+	if !sim.apply_runtime_command(runtime, &value) {
+		sim.destroy_command(&value)
 		log_line("命令未执行：实例正在推理或状态不一致")
 		return
 	}
@@ -272,7 +266,7 @@ submit_command :: proc(cmd : command.Command) {
 }
 
 runtime_is_idle :: proc() -> bool {
-	return state.fw_loaded && state.fw_phase == .Idle && selected_runtime() != nil && !engine.runtime_busy(selected_runtime())
+	return state.fw_loaded && state.fw_phase == .Idle && selected_runtime() != nil && !sim.runtime_busy(selected_runtime())
 }
 
 default_export_filename :: proc(kind : Export_Kind) -> string {
@@ -284,16 +278,16 @@ default_export_filename :: proc(kind : Export_Kind) -> string {
 		round = info.round
 	}
 	if kind == .Snapshot {
-		return framework.snapshot_filename(name, round)
+		return sim.snapshot_filename(name, round)
 	}
-	return history.log_filename(name, round)
+	return sim.log_filename(name, round)
 }
 
 export_dir :: proc(kind : Export_Kind) -> string {
 	if kind == .Snapshot {
-		return framework.FRAMEWORK_DIR
+		return sim.FRAMEWORK_DIR
 	}
-	return history.LOG_DIR
+	return sim.LOG_DIR
 }
 
 do_export :: proc(kind : Export_Kind, path : string) -> bool {
@@ -303,14 +297,14 @@ do_export :: proc(kind : Export_Kind, path : string) -> bool {
 		return false
 	}
 	if kind == .Snapshot {
-		snapshot, captured := engine.capture_runtime(runtime)
+		snapshot, captured := sim.capture_runtime(runtime)
 		if !captured {
 			log_line("导出快照失败：实例正在推理")
 			return false
 		}
-		defer framework.destroy_framework(&snapshot)
-		if !framework.save_framework(&snapshot, path) {
-			log_line("保存快照失败：%s", framework.get_error())
+		defer sim.destroy_framework(&snapshot)
+		if !sim.save_framework(&snapshot, path) {
+			log_line("保存快照失败：%s", sim.get_error())
 			return false
 		}
 		log_line("快照已导出：%s", path)
@@ -318,7 +312,7 @@ do_export :: proc(kind : Export_Kind, path : string) -> bool {
 		return true
 	}
 
-	if !engine.export_runtime_log(runtime, path) {
+	if !sim.export_runtime_log(runtime, path) {
 		log_line("导出日志失败：实例正在推理或文件不可写")
 		return false
 	}
@@ -349,7 +343,7 @@ confirm_delete :: proc() {
 	if state.delete_file == "" {
 		return
 	}
-	path := framework.file_path(export_dir(state.delete_kind), state.delete_file)
+	path := sim.file_path(export_dir(state.delete_kind), state.delete_file)
 	if os.remove(path) != nil {
 		log_line("删除失败：%s", state.delete_file)
 	} else {
@@ -382,15 +376,15 @@ instantiate_selected :: proc() {
 		return
 	}
 	entry := state.snapshot_entries[state.snapshot_selected]
-	path := framework.file_path(framework.FRAMEWORK_DIR, entry.file)
+	path := sim.file_path(sim.FRAMEWORK_DIR, entry.file)
 
-	loaded, loaded_ok := framework.load_framework(path)
+	loaded, loaded_ok := sim.load_framework(path)
 	if !loaded_ok {
-		log_line("载入框架失败：%s", framework.get_error())
+		log_line("载入框架失败：%s", sim.get_error())
 		delete(path)
 		return
 	}
-	defer framework.destroy_framework(&loaded)
+	defer sim.destroy_framework(&loaded)
 
 	if !config.validate_config(&config.config) {
 		log_line("运行配置无效：%s", config.get_error())
@@ -398,7 +392,7 @@ instantiate_selected :: proc() {
 		return
 	}
 
-	runtime := engine.create_runtime(&loaded, &config.config)
+	runtime := sim.create_runtime(&loaded, &config.config)
 	if runtime == nil {
 		log_line("实例化失败：无法创建运行时")
 		delete(path)
@@ -420,7 +414,7 @@ delete_selected_runtime :: proc() {
 	}
 	id := runtime.id
 	name := strings.clone(runtime.name)
-	if engine.destroy_runtime(id) {
+	if sim.destroy_runtime(id) {
 		log_line("已删除实例 #%d %s", id, name)
 	} else {
 		log_line("删除实例失败：实例正在推理")
@@ -432,13 +426,13 @@ delete_selected_runtime :: proc() {
 }
 
 new_framework :: proc() {
-	loaded := framework.empty_framework()
-	defer framework.destroy_framework(&loaded)
+	loaded := sim.empty_framework()
+	defer sim.destroy_framework(&loaded)
 	if !config.validate_config(&config.config) {
 		log_line("运行配置无效：%s", config.get_error())
 		return
 	}
-	runtime := engine.create_runtime(&loaded, &config.config)
+	runtime := sim.create_runtime(&loaded, &config.config)
 	if runtime == nil {
 		log_line("新建实例失败")
 		return
@@ -454,12 +448,12 @@ add_system :: proc() {
 	if !runtime_is_idle() || !state.fw_loaded {
 		return
 	}
-	system := framework.System{
+	system := sim.System{
 		system_id = strings.clone(fmt.aprintf("system_%d", len(state.fw.systems) + 1)),
 		rule = strings.clone(""),
 		statement = strings.clone(""),
 	}
-	submit_command(command.Command{
+	submit_command(sim.Command{
 		kind = .AddSystem,
 		system_index = i32(len(state.fw.systems)),
 		system = system,
@@ -476,8 +470,8 @@ duplicate_system :: proc() {
 	if state.selected_system < 0 || state.selected_system >= len(state.fw.systems) {
 		return
 	}
-	system := framework.clone_system(state.fw.systems[state.selected_system])
-	submit_command(command.Command{
+	system := sim.clone_system(state.fw.systems[state.selected_system])
+	submit_command(sim.Command{
 		kind = .AddSystem,
 		system_index = i32(state.selected_system + 1),
 		system = system,
@@ -496,7 +490,7 @@ delete_system :: proc() {
 	}
 	index := state.selected_system
 	system_id := strings.clone(state.fw.systems[index].system_id)
-	submit_command(command.Command{kind = .RemoveSystem, system_index = i32(index)})
+	submit_command(sim.Command{kind = .RemoveSystem, system_index = i32(index)})
 	if state.selected_system >= len(state.fw.systems) {
 		state.selected_system = len(state.fw.systems) - 1
 	}
@@ -512,7 +506,7 @@ entry_size_text :: proc(size : i64) -> cstring {
 	return fmt_cstring("%.1f MB", f64(size) / (1024.0 * 1024.0))
 }
 
-library_table :: proc(entries : []framework.Entry, selected : ^int, kind : Export_Kind) {
+library_table :: proc(entries : []sim.Entry, selected : ^int, kind : Export_Kind) {
 	flags := im.TableFlags{.RowBg, .BordersInnerV, .SizingStretchProp, .ScrollY}
 	if im.BeginTable(cstring("##library_table"), 4, flags) {
 		im.TableSetupColumn(cstring("名称"), {.WidthStretch}, 1.0)
@@ -698,7 +692,7 @@ draw_system_editor_content :: proc() {
 			len(state.system_id_buf)) {
 		}
 		if im.IsItemDeactivatedAfterEdit() {
-			submit_command(command.Command{
+			submit_command(sim.Command{
 				kind = .ChangeSystemID,
 				system_index = i32(state.selected_system),
 				system_id = buffer_text(state.system_id_buf[:]),
@@ -709,7 +703,7 @@ draw_system_editor_content :: proc() {
 		time_clock := system.time_clock
 		im.InputDouble(cstring("time_clock"), &time_clock, 0.1, 1.0, "%.3f")
 		if im.IsItemDeactivatedAfterEdit() && time_clock != system.time_clock {
-			submit_command(command.Command{
+			submit_command(sim.Command{
 				kind = .SetTimeClock,
 				system_index = i32(state.selected_system),
 				time_clock = time_clock,
@@ -721,7 +715,7 @@ draw_system_editor_content :: proc() {
 			len(state.rule_buf), im.Vec2{0, 100}) {
 		}
 		if im.IsItemDeactivatedAfterEdit() {
-			submit_command(command.Command{
+			submit_command(sim.Command{
 				kind = .ChangeRule,
 				system_index = i32(state.selected_system),
 				rule = buffer_text(state.rule_buf[:]),
@@ -733,7 +727,7 @@ draw_system_editor_content :: proc() {
 			len(state.statement_buf), im.Vec2{0, 80}) {
 		}
 		if im.IsItemDeactivatedAfterEdit() {
-			submit_command(command.Command{
+			submit_command(sim.Command{
 				kind = .ChangeStatement,
 				system_index = i32(state.selected_system),
 				statement = buffer_text(state.statement_buf[:]),
@@ -752,12 +746,12 @@ draw_system_editor_content :: proc() {
 				if new_name != param.param {
 					old_name := strings.clone(param.param)
 					value := param.value
-					submit_command(command.Command{
+					submit_command(sim.Command{
 						kind = .RemoveParam,
 						system_index = i32(state.selected_system),
 						remove_names = []string{old_name},
 					})
-					submit_command(command.Command{
+					submit_command(sim.Command{
 						kind = .AddParam,
 						system_index = i32(state.selected_system),
 						params = make_param_list(new_name, value),
@@ -770,7 +764,7 @@ draw_system_editor_content :: proc() {
 			value := param.value
 			im.InputDouble(cstring("##param_value"), &value, 0.1, 10.0, "%.4f")
 			if im.IsItemDeactivatedAfterEdit() && value != param.value {
-				submit_command(command.Command{
+				submit_command(sim.Command{
 					kind = .ChangeParam,
 					system_index = i32(state.selected_system),
 					params = make_param_list(param.param, value),
@@ -784,7 +778,7 @@ draw_system_editor_content :: proc() {
 		}
 		if remove_param_index >= 0 {
 			name := strings.clone(system.parameters[remove_param_index].param)
-			submit_command(command.Command{
+			submit_command(sim.Command{
 				kind = .RemoveParam,
 				system_index = i32(state.selected_system),
 				remove_names = []string{name},
@@ -801,7 +795,7 @@ draw_system_editor_content :: proc() {
 		if im.Button(cstring("添加参数")) {
 			name := buffer_text(state.new_param_name[:])
 			if name != "" {
-				submit_command(command.Command{
+				submit_command(sim.Command{
 					kind = .AddParam,
 					system_index = i32(state.selected_system),
 					params = make_param_list(name, state.new_param_value),
@@ -824,7 +818,7 @@ draw_system_editor_content :: proc() {
 					cstring(raw_data(event_buffer.description[:])),
 					len(event_buffer.description), im.Vec2{0, 60})
 				if im.IsItemDeactivatedAfterEdit() {
-					submit_command(command.Command{
+					submit_command(sim.Command{
 						kind = .ChangeEventDescription,
 						system_index = i32(state.selected_system),
 						event_index = i32(index),
@@ -844,13 +838,13 @@ draw_system_editor_content :: proc() {
 						if new_name != param.param {
 							old_name := strings.clone(param.param)
 							value := param.value
-							submit_command(command.Command{
+							submit_command(sim.Command{
 								kind = .RemoveDeltaParam,
 								system_index = i32(state.selected_system),
 								event_index = i32(index),
 								delta_index = i32(delta_index),
 							})
-							submit_command(command.Command{
+							submit_command(sim.Command{
 								kind = .AddDeltaParam,
 								system_index = i32(state.selected_system),
 								event_index = i32(index),
@@ -865,7 +859,7 @@ draw_system_editor_content :: proc() {
 					value := param.value
 					im.InputDouble(cstring("##delta_value"), &value, 0.1, 10.0, "%.4f")
 					if im.IsItemDeactivatedAfterEdit() && value != param.value {
-						submit_command(command.Command{
+						submit_command(sim.Command{
 							kind = .ChangeDeltaParam,
 							system_index = i32(state.selected_system),
 							event_index = i32(index),
@@ -879,7 +873,7 @@ draw_system_editor_content :: proc() {
 					im.PopID()
 				}
 				if remove_delta_index >= 0 {
-					submit_command(command.Command{
+					submit_command(sim.Command{
 						kind = .RemoveDeltaParam,
 						system_index = i32(state.selected_system),
 						event_index = i32(index),
@@ -898,7 +892,7 @@ draw_system_editor_content :: proc() {
 				if im.Button(cstring("添加 delta 参数")) {
 					name := buffer_text(event_buffer.new_delta_name[:])
 					if name != "" {
-						submit_command(command.Command{
+						submit_command(sim.Command{
 							kind = .AddDeltaParam,
 							system_index = i32(state.selected_system),
 							event_index = i32(index),
@@ -917,14 +911,14 @@ draw_system_editor_content :: proc() {
 			im.PopID()
 		}
 		if remove_event_index >= 0 {
-			submit_command(command.Command{
+			submit_command(sim.Command{
 				kind = .RemoveEvent,
 				system_index = i32(state.selected_system),
 				event_index = i32(remove_event_index),
 			})
 		}
 		if im.Button(cstring("添加事件")) {
-			submit_command(command.Command{
+			submit_command(sim.Command{
 				kind = .AddEvent,
 				system_index = i32(state.selected_system),
 				event = make_event("新事件"),
@@ -1007,7 +1001,7 @@ draw_document_panel :: proc(pos : im.Vec2, size : im.Vec2) {
 				}
 				continue
 			}
-			name, round, _ := framework.parse_stamped_name(document.file, history.LOG_SUFFIX)
+			name, round, _ := sim.parse_stamped_name(document.file, sim.LOG_SUFFIX)
 			label := fmt_cstring("日志 %s · 第%d轮##doc%d", name, round, index)
 			delete(name)
 			if im.BeginTabItem(label, &document.open, flags) {
@@ -1044,12 +1038,12 @@ refresh_log_state :: proc() {
 	if state.log_state_step == state.log_step {
 		return
 	}
-	framework.destroy_framework(&state.log_state)
+	sim.destroy_framework(&state.log_state)
 	state.log_state = {}
-	step := clamp(state.log_step, 0, history.step_count(&state.log))
-	captured, ok := history.state_at(&state.log, step)
+	step := clamp(state.log_step, 0, sim.step_count(&state.log))
+	captured, ok := sim.state_at(&state.log, step)
 	if !ok {
-		log_line("回放日志失败：%s", history.get_error())
+		log_line("回放日志失败：%s", sim.get_log_error())
 		state.log_state_step = -1
 		return
 	}
@@ -1070,19 +1064,19 @@ ensure_log :: proc() {
 		return
 	}
 	if state.log_loaded {
-		history.destroy_log(&state.log)
+		sim.destroy_log(&state.log)
 		state.log_loaded = false
 	}
-	framework.destroy_framework(&state.log_state)
+	sim.destroy_framework(&state.log_state)
 	state.log_state_step = -1
 	delete(state.log_file)
 	state.log_file = ""
 
-	path := framework.file_path(history.LOG_DIR, file)
-	loaded, ok := history.load_log(path)
+	path := sim.file_path(sim.LOG_DIR, file)
+	loaded, ok := sim.load_log_file(path)
 	delete(path)
 	if !ok {
-		log_line("读取日志失败：%s", history.get_error())
+		log_line("读取日志失败：%s", sim.get_log_error())
 		return
 	}
 	state.log = loaded
@@ -1093,17 +1087,21 @@ ensure_log :: proc() {
 	refresh_log_state()
 }
 
-log_source_text :: proc(source : history.Source) -> string {
+log_source_text :: proc(source : sim.Source) -> string {
 	switch source {
 	case .User:
 		return "用户"
 	case .Agent:
 		return "代理"
+	case .Test:
+		return "施测"
+	case .Framework:
+		return "框架"
 	}
 	return "未知"
 }
 
-draw_log_state :: proc(snapshot : ^framework.Snapshot) {
+draw_log_state :: proc(snapshot : ^sim.Snapshot) {
 	if len(snapshot.systems) == 0 {
 		im.TextDisabled(cstring("没有可显示的状态"))
 		return
@@ -1133,16 +1131,16 @@ export_log_snapshot :: proc() {
 		return
 	}
 	active := state.active_document
-	name, round, _ := framework.parse_stamped_name(state.documents[active].file, history.LOG_SUFFIX)
+	name, round, _ := sim.parse_stamped_name(state.documents[active].file, sim.LOG_SUFFIX)
 	defer delete(name)
 	export_name := fmt.aprintf("%s_step%d", name, state.log_state_step)
 	defer delete(export_name)
-	filename := framework.snapshot_filename(export_name, round)
+	filename := sim.snapshot_filename(export_name, round)
 	defer delete(filename)
-	path := framework.unique_file_path(framework.FRAMEWORK_DIR, filename)
+	path := sim.unique_file_path(sim.FRAMEWORK_DIR, filename)
 	defer delete(path)
-	if !framework.save_framework(&state.log_state, path) {
-		log_line("导出快照失败：%s", framework.get_error())
+	if !sim.save_framework(&state.log_state, path) {
+		log_line("导出快照失败：%s", sim.get_error())
 		return
 	}
 	log_line("快照已导出：%s", path)
@@ -1157,15 +1155,15 @@ instantiate_log_state :: proc() {
 		log_line("运行配置无效：%s", config.get_error())
 		return
 	}
-	snapshot := framework.clone_framework(&state.log_state)
-	defer framework.destroy_framework(&snapshot)
+	snapshot := sim.clone_framework(&state.log_state)
+	defer sim.destroy_framework(&snapshot)
 	active := state.active_document
-	name, _, _ := framework.parse_stamped_name(state.documents[active].file, history.LOG_SUFFIX)
+	name, _, _ := sim.parse_stamped_name(state.documents[active].file, sim.LOG_SUFFIX)
 	defer delete(name)
 	delete(snapshot.name)
 	snapshot.name = fmt.aprintf("%s 第%d步", name, state.log_state_step)
 
-	runtime := engine.create_runtime(&snapshot, &config.config)
+	runtime := sim.create_runtime(&snapshot, &config.config)
 	if runtime == nil {
 		log_line("实例化失败：无法创建运行时")
 		return
@@ -1184,9 +1182,9 @@ draw_log_processor :: proc() {
 		return
 	}
 
-	steps := history.step_count(&state.log)
+	steps := sim.step_count(&state.log)
 	active := state.active_document
-	name, round, _ := framework.parse_stamped_name(state.documents[active].file, history.LOG_SUFFIX)
+	name, round, _ := sim.parse_stamped_name(state.documents[active].file, sim.LOG_SUFFIX)
 	defer delete(name)
 
 	im.AlignTextToFramePadding()

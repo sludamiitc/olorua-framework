@@ -1,5 +1,4 @@
-package inference
-
+package sim
 import "base:runtime"
 import "core:c"
 import "core:encoding/json"
@@ -7,10 +6,8 @@ import "core:strings"
 import "core:sync"
 import "core:time"
 import "../agent"
-import "../command"
 import "../matheval"
-
-MAX_TOOL_ROUNDS :: 6
+MAX_TOOL_ROUNDS :: 24
 
 Run_Status :: enum {
 	Ok,
@@ -31,7 +28,8 @@ TOOLS_JSON :: `[
 {"type":"function","function":{"name":"deliver_event","description":"Queue an event for another system: matter or influence with delta parameters. Delivered after this inference round.","parameters":{"type":"object","properties":{"target_system_id":{"type":"string"},"event_description":{"type":"string"},"delta_parameters":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"value":{"type":"number"}},"required":["name","value"],"additionalProperties":false}}},"required":["target_system_id","event_description","delta_parameters"],"additionalProperties":false}}},
 {"type":"function","function":{"name":"consume_events","description":"Consume and clear all events of the system you control after this inference round.","parameters":{"type":"object","properties":{},"additionalProperties":false}}},
 {"type":"function","function":{"name":"set_statement","description":"Queue a new language state (statement) for the system you control. Applied after this inference round.","parameters":{"type":"object","properties":{"statement":{"type":"string"}},"required":["statement"],"additionalProperties":false}}},
-{"type":"function","function":{"name":"math_eval","description":"Evaluate a libmatheval expression with the supplied variables and return the numeric value.","parameters":{"type":"object","properties":{"expression":{"type":"string"},"variables":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"value":{"type":"number"}},"required":["name","value"],"additionalProperties":false}}},"required":["expression","variables"],"additionalProperties":false}}}
+{"type":"function","function":{"name":"math_eval","description":"Evaluate a libmatheval expression with the supplied variables and return the numeric value.","parameters":{"type":"object","properties":{"expression":{"type":"string"},"variables":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"value":{"type":"number"}},"required":["name","value"],"additionalProperties":false}}},"required":["expression","variables"],"additionalProperties":false}}},
+{"type":"function","function":{"name":"mark_failure","description":"Declare that the system you control has failed. The flag is recorded for later interpretation; the system keeps running. Applied after this inference round.","parameters":{"type":"object","properties":{"reason":{"type":"string"}},"required":["reason"],"additionalProperties":false}}}
 ]`
 
 tool_defs : []agent.Tool
@@ -101,6 +99,10 @@ Math_Eval_Args :: struct {
 	variables: []Tool_Param `json:"variables"`,
 }
 
+Mark_Failure_Args :: struct {
+	reason: string `json:"reason"`,
+}
+
 System_Summary :: struct {
 	system_id: string `json:"system_id"`,
 	statement: string `json:"statement"`,
@@ -119,6 +121,8 @@ Read_System_Result :: struct {
 	parameters: []Param `json:"parameters"`,
 	events: []SystemEvent `json:"events"`,
 	time_clock: f64 `json:"time_clock"`,
+	failed: bool `json:"failed"`,
+	failure_reason: string `json:"failure_reason,omitempty"`,
 }
 
 Math_Eval_Result :: struct {
@@ -152,8 +156,8 @@ decode_tool_args :: proc(arguments: string, args: ^$T) -> bool {
 	return err == nil
 }
 
-system_index_from_id :: proc(ctx : ^Context, system_id: string) -> (index: i32, ok: bool) {
-	for &system, system_index in ctx.framework.systems {
+system_index_from_id :: proc(fw : ^Framework, system_id: string) -> (index: i32, ok: bool) {
+	for &system, system_index in fw.systems {
 		if system.system_id == system_id {
 			return i32(system_index), true
 		}
@@ -161,9 +165,9 @@ system_index_from_id :: proc(ctx : ^Context, system_id: string) -> (index: i32, 
 	return -1, false
 }
 
-tool_list_systems :: proc(ctx : ^Context) -> string {
-	systems := make([]System_Summary, len(ctx.framework.systems), context.temp_allocator)
-	for &system, i in ctx.framework.systems {
+tool_list_systems :: proc(fw : ^Framework) -> string {
+	systems := make([]System_Summary, len(fw.systems), context.temp_allocator)
+	for &system, i in fw.systems {
 		names := make([]string, len(system.parameters), context.temp_allocator)
 		for param, j in system.parameters {
 			names[j] = param.param
@@ -177,16 +181,16 @@ tool_list_systems :: proc(ctx : ^Context) -> string {
 	return tool_marshal(List_Systems_Result{ok = true, systems = systems})
 }
 
-tool_read_system :: proc(ctx : ^Context, arguments: string) -> string {
+tool_read_system :: proc(fw : ^Framework, arguments: string) -> string {
 	args: Read_System_Args
 	if !decode_tool_args(arguments, &args) {
 		return tool_error("invalid arguments")
 	}
-	index, ok := system_index_from_id(ctx, args.system_id)
+	index, ok := system_index_from_id(fw, args.system_id)
 	if !ok {
 		return tool_error("unknown system_id")
 	}
-	system := &ctx.framework.systems[index]
+	system := &fw.systems[index]
 	return tool_marshal(Read_System_Result{
 		ok = true,
 		system_id = system.system_id,
@@ -194,10 +198,12 @@ tool_read_system :: proc(ctx : ^Context, arguments: string) -> string {
 		parameters = system.parameters,
 		events = system.events,
 		time_clock = system.time_clock,
+		failed = system.failed,
+		failure_reason = system.failure_reason,
 	})
 }
 
-tool_edit_parameters :: proc(ctx : ^Context, self: i32, arguments: string, commands: ^[dynamic]command.Command) -> string {
+tool_edit_parameters :: proc(ctx : ^Context, self: i32, arguments: string, commands: ^[dynamic]Command) -> string {
 	args: Edit_Parameters_Args
 	if !decode_tool_args(arguments, &args) {
 		return tool_error("invalid arguments")
@@ -250,23 +256,23 @@ tool_edit_parameters :: proc(ctx : ^Context, self: i32, arguments: string, comma
 	}
 
 	if add_count > 0 {
-		append(commands, command.Command{kind = .AddParam, system_index = self, params = add_params})
+		append(commands, Command{kind = .AddParam, system_index = self, params = add_params})
 	}
 	if change_count > 0 {
-		append(commands, command.Command{kind = .ChangeParam, system_index = self, params = change_params})
+		append(commands, Command{kind = .ChangeParam, system_index = self, params = change_params})
 	}
 	if remove_count > 0 {
-		append(commands, command.Command{kind = .RemoveParam, system_index = self, remove_names = remove_names})
+		append(commands, Command{kind = .RemoveParam, system_index = self, remove_names = remove_names})
 	}
 	return tool_marshal(Tool_Queued{ok = true, queued = true})
 }
 
-tool_deliver_event :: proc(ctx : ^Context, self: i32, arguments: string, commands: ^[dynamic]command.Command) -> string {
+tool_deliver_event :: proc(fw : ^Framework, ctx : ^Context, self: i32, arguments: string, commands: ^[dynamic]Command) -> string {
 	args: Deliver_Event_Args
 	if !decode_tool_args(arguments, &args) {
 		return tool_error("invalid arguments")
 	}
-	target, ok := system_index_from_id(ctx, args.target_system_id)
+	target, ok := system_index_from_id(fw, args.target_system_id)
 	if !ok {
 		return tool_error("unknown target_system_id")
 	}
@@ -277,7 +283,7 @@ tool_deliver_event :: proc(ctx : ^Context, self: i32, arguments: string, command
 	for param, i in args.delta_parameters {
 		events[0].delta_parameters[i] = Param{param = strings.clone(param.name), value = param.value}
 	}
-	append(commands, command.Command{
+	append(commands, Command{
 		kind = .AssignEvent,
 		system_index = self,
 		target_index = target,
@@ -286,17 +292,17 @@ tool_deliver_event :: proc(ctx : ^Context, self: i32, arguments: string, command
 	return tool_marshal(Tool_Queued{ok = true, queued = true})
 }
 
-tool_consume_events :: proc(ctx : ^Context, self: i32, commands: ^[dynamic]command.Command) -> string {
-	append(commands, command.Command{kind = .ConsumeEvent, system_index = self})
+tool_consume_events :: proc(ctx : ^Context, self: i32, commands: ^[dynamic]Command) -> string {
+	append(commands, Command{kind = .ConsumeEvent, system_index = self})
 	return tool_marshal(Tool_Queued{ok = true, queued = true})
 }
 
-tool_set_statement :: proc(ctx : ^Context, self: i32, arguments: string, commands: ^[dynamic]command.Command) -> string {
+tool_set_statement :: proc(ctx : ^Context, self: i32, arguments: string, commands: ^[dynamic]Command) -> string {
 	args: Set_Statement_Args
 	if !decode_tool_args(arguments, &args) {
 		return tool_error("invalid arguments")
 	}
-	append(commands, command.Command{
+	append(commands, Command{
 		kind = .ChangeStatement,
 		system_index = self,
 		statement = strings.clone(args.statement),
@@ -349,32 +355,35 @@ tool_math_eval :: proc(arguments: string) -> string {
 	return tool_marshal(Math_Eval_Result{ok = true, value = value})
 }
 
-execute_tool :: proc(ctx : ^Context, self: i32, call: agent.ToolCall, commands: ^[dynamic]command.Command) -> string {
+execute_tool :: proc(fw : ^Framework, ctx : ^Context, self: i32, call: agent.ToolCall, commands: ^[dynamic]Command) -> string {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 
 	switch call.function.name {
 	case "list_systems":
-		return tool_list_systems(ctx)
+		return tool_list_systems(fw)
 	case "read_system":
-		return tool_read_system(ctx, call.function.arguments)
+		return tool_read_system(fw, call.function.arguments)
 	case "edit_parameters":
 		return tool_edit_parameters(ctx, self, call.function.arguments, commands)
 	case "deliver_event":
-		return tool_deliver_event(ctx, self, call.function.arguments, commands)
+		return tool_deliver_event(fw, ctx, self, call.function.arguments, commands)
 	case "consume_events":
 		return tool_consume_events(ctx, self, commands)
 	case "set_statement":
 		return tool_set_statement(ctx, self, call.function.arguments, commands)
 	case "math_eval":
 		return tool_math_eval(call.function.arguments)
+	case "mark_failure":
+		return tool_mark_failure(self, call.function.arguments, commands)
 	}
 	return tool_error("unknown tool")
 }
 
 run_tool_loop :: proc(
+	fw : ^Framework,
 	ctx : ^Context,
 	system_index: i32,
-	commands: ^[dynamic]command.Command,
+	commands: ^[dynamic]Command,
 	max_rounds := MAX_TOOL_ROUNDS,
 	trace : ^System_Trace = nil,
 ) -> Run_Result {
@@ -384,7 +393,7 @@ run_tool_loop :: proc(
 	tool_calls : [dynamic]Tool_Trace
 	defer delete(tool_calls)
 	if trace != nil {
-		trace.system_id = strings.clone(ctx.framework.systems[system_index].system_id)
+		trace.system_id = strings.clone(fw.systems[system_index].system_id)
 	}
 
 	for round in 0 ..< max_rounds {
@@ -428,7 +437,7 @@ run_tool_loop :: proc(
 		}
 
 		for call in message.tool_calls {
-			tool_result := execute_tool(ctx, system_index, call, commands)
+			tool_result := execute_tool(fw, ctx, system_index, call, commands)
 			if trace != nil {
 				append(&tool_calls, Tool_Trace{
 					name = strings.clone(call.function.name),
@@ -444,9 +453,9 @@ run_tool_loop :: proc(
 	}
 
 	if trace != nil {
-		trace.status = result.status
+		trace.status = trace_status_of(result.status)
 		trace.http_status = result.http_status
-		trace.api_kind = result.api_kind
+		trace.error = trace_error_of(result.api_kind)
 		trace.elapsed = time.duration_seconds(time.tick_since(start))
 		if len(tool_calls) > 0 {
 			trace.tool_calls = make([]Tool_Trace, len(tool_calls))
@@ -454,4 +463,56 @@ run_tool_loop :: proc(
 		}
 	}
 	return result
+}
+trace_status_of :: proc(status : Run_Status) -> Trace_Status {
+	switch status {
+	case .Ok:
+		return .Ok
+	case .Request_Failed:
+		return .Request_Failed
+	case .Round_Limit:
+		return .Round_Limit
+	}
+	return .Ok
+}
+
+trace_error_of :: proc(kind : agent.ApiErrorKind) -> Trace_Error {
+	switch kind {
+	case .None:
+		return .None
+	case .InvalidFormat:
+		return .Invalid_Format
+	case .Auth:
+		return .Auth
+	case .InsufficientBalance:
+		return .Insufficient_Balance
+	case .InvalidParameters:
+		return .Invalid_Parameters
+	case .RateLimit:
+		return .Rate_Limit
+	case .ServerError:
+		return .Server_Error
+	case .Overloaded:
+		return .Overloaded
+	case .Unknown:
+		return .Unknown
+	}
+	return .Unknown
+}
+
+tool_mark_failure :: proc(self: i32, arguments: string, commands: ^[dynamic]Command) -> string {
+	args: Mark_Failure_Args
+	if !decode_tool_args(arguments, &args) {
+		return tool_error("invalid arguments")
+	}
+	if args.reason == "" {
+		return tool_error("reason is required")
+	}
+	append(commands, Command{
+		kind = .SetSystemFailure,
+		system_index = self,
+		failed = true,
+		reason = strings.clone(args.reason),
+	})
+	return tool_marshal(Tool_Queued{ok = true, queued = true})
 }

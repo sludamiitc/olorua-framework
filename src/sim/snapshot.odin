@@ -1,5 +1,4 @@
-package framework
-
+package sim
 import "core:encoding/json"
 import "core:fmt"
 import "core:math"
@@ -9,15 +8,13 @@ import "core:strconv"
 import "core:strings"
 import "core:time"
 import "core:time/timezone"
-import "../model"
-
 FRAMEWORK_DIR :: "resource/snapshots"
 
 FRAMEWORK_SUFFIX :: ".json"
 
 Framework :: struct {
 	name : string `json:"name"`,
-	framework_param : model.FrameworkParameter `json:"framework_param"`,
+	framework_param : FrameworkParameter `json:"framework_param"`,
 	systems : []System `json:"systems"`,
 }
 
@@ -25,9 +22,11 @@ System :: struct {
 	system_id : string `json:"system_id"`,
 	rule : string `json:"rule"`,
 	time_clock : f64 `json:"time_clock"`,
-	parameters : []model.Param `json:"parameters"`,
+	parameters : []Param `json:"parameters"`,
 	statement : string `json:"statement"`,
-	events : []model.SystemEvent `json:"events"`,
+	events : []SystemEvent `json:"events"`,
+	failed : bool `json:"failed"`,
+	failure_reason : string `json:"failure_reason,omitempty"`,
 }
 
 Snapshot :: Framework
@@ -51,7 +50,7 @@ set_error :: proc(format : string, args : ..any) {
 empty_framework :: proc() -> Framework {
 	return Framework{
 		name = strings.clone("新建框架"),
-		framework_param = model.FrameworkParameter{time_delta = 1.0, real_time_delta = 0.0},
+		framework_param = FrameworkParameter{time_delta = 1.0, real_time_delta = 0.0},
 	}
 }
 
@@ -90,6 +89,10 @@ validate_framework :: proc(fw : ^Framework) -> bool {
 		}
 		if system.rule == "" {
 			set_error("systems[%d].rule 不能为空", index)
+			return false
+		}
+		if system.failed && system.failure_reason == "" {
+			set_error("systems[%d].failure_reason 在 failed 时不能为空", index)
 			return false
 		}
 		for &param, param_index in system.parameters {
@@ -186,70 +189,15 @@ destroy_framework :: proc(fw : ^Framework) {
 	fw^ = {}
 }
 
-destroy_system :: proc(system : ^System) {
-	delete(system.system_id)
-	delete(system.rule)
-	delete(system.statement)
-	for &param in system.parameters {
-		delete(param.param)
-	}
-	delete(system.parameters)
-	for &event in system.events {
-		delete(event.event_description)
-		for &param in event.delta_parameters {
-			delete(param.param)
-		}
-		delete(event.delta_parameters)
-	}
-	delete(system.events)
-	system^ = {}
-}
-
-clone_param :: proc(param : model.Param, allocator := context.allocator) -> model.Param {
-	return model.Param{
-		param = strings.clone(param.param, allocator),
-		value = param.value,
-	}
-}
-
-clone_params :: proc(params : []model.Param, allocator := context.allocator) -> []model.Param {
-	if len(params) == 0 {
-		return nil
-	}
-	cloned := make([]model.Param, len(params), allocator)
-	for param, index in params {
-		cloned[index] = clone_param(param, allocator)
-	}
-	return cloned
-}
-
-clone_event :: proc(event : model.SystemEvent, allocator := context.allocator) -> model.SystemEvent {
-	return model.SystemEvent{
-		event_description = strings.clone(event.event_description, allocator),
-		delta_parameters = clone_params(event.delta_parameters, allocator),
-	}
-}
-
-clone_events :: proc(events : []model.SystemEvent, allocator := context.allocator) -> []model.SystemEvent {
+clone_events :: proc(events : []SystemEvent, allocator := context.allocator) -> []SystemEvent {
 	if len(events) == 0 {
 		return nil
 	}
-	cloned := make([]model.SystemEvent, len(events), allocator)
+	cloned := make([]SystemEvent, len(events), allocator)
 	for event, index in events {
 		cloned[index] = clone_event(event, allocator)
 	}
 	return cloned
-}
-
-clone_system :: proc(system : System) -> System {
-	return System{
-		system_id = strings.clone(system.system_id),
-		rule = strings.clone(system.rule),
-		time_clock = system.time_clock,
-		parameters = clone_params(system.parameters),
-		statement = strings.clone(system.statement),
-		events = clone_events(system.events),
-	}
 }
 
 clone_framework :: proc(fw : ^Framework) -> Framework {
@@ -301,8 +249,8 @@ duplicate_system :: proc(fw : ^Framework, index : int) {
 	append_system(fw, clone_system(fw.systems[index]), index + 1)
 }
 
-append_param :: proc(system : ^System, param : model.Param) {
-	parameters := make([]model.Param, len(system.parameters) + 1)
+append_param :: proc(system : ^System, param : Param) {
+	parameters := make([]Param, len(system.parameters) + 1)
 	copy(parameters, system.parameters)
 	parameters[len(system.parameters)] = param
 	delete(system.parameters)
@@ -314,7 +262,7 @@ remove_param :: proc(system : ^System, index : int) {
 		return
 	}
 	delete(system.parameters[index].param)
-	parameters := make([]model.Param, len(system.parameters) - 1)
+	parameters := make([]Param, len(system.parameters) - 1)
 	copy(parameters[:index], system.parameters[:index])
 	copy(parameters[index:], system.parameters[index + 1 :])
 	delete(system.parameters)
@@ -324,8 +272,8 @@ remove_param :: proc(system : ^System, index : int) {
 	}
 }
 
-append_event :: proc(system : ^System, event : model.SystemEvent) {
-	events := make([]model.SystemEvent, len(system.events) + 1)
+append_event :: proc(system : ^System, event : SystemEvent) {
+	events := make([]SystemEvent, len(system.events) + 1)
 	copy(events, system.events)
 	events[len(system.events)] = event
 	delete(system.events)
@@ -342,7 +290,7 @@ remove_event :: proc(system : ^System, index : int) {
 		delete(param.param)
 	}
 	delete(event.delta_parameters)
-	events := make([]model.SystemEvent, len(system.events) - 1)
+	events := make([]SystemEvent, len(system.events) - 1)
 	copy(events[:index], system.events[:index])
 	copy(events[index:], system.events[index + 1 :])
 	delete(system.events)
@@ -352,20 +300,20 @@ remove_event :: proc(system : ^System, index : int) {
 	}
 }
 
-append_delta_param :: proc(event : ^model.SystemEvent, param : model.Param) {
-	parameters := make([]model.Param, len(event.delta_parameters) + 1)
+append_delta_param :: proc(event : ^SystemEvent, param : Param) {
+	parameters := make([]Param, len(event.delta_parameters) + 1)
 	copy(parameters, event.delta_parameters)
 	parameters[len(event.delta_parameters)] = param
 	delete(event.delta_parameters)
 	event.delta_parameters = parameters
 }
 
-remove_delta_param :: proc(event : ^model.SystemEvent, index : int) {
+remove_delta_param :: proc(event : ^SystemEvent, index : int) {
 	if index < 0 || index >= len(event.delta_parameters) {
 		return
 	}
 	delete(event.delta_parameters[index].param)
-	parameters := make([]model.Param, len(event.delta_parameters) - 1)
+	parameters := make([]Param, len(event.delta_parameters) - 1)
 	copy(parameters[:index], event.delta_parameters[:index])
 	copy(parameters[index:], event.delta_parameters[index + 1 :])
 	delete(event.delta_parameters)
@@ -657,4 +605,17 @@ unique_file_path :: proc(dir, filename : string, allocator := context.allocator)
 		delete(path, allocator)
 	}
 	return file_path(dir, filename, allocator)
+}
+hash_framework :: proc(fw : ^Framework) -> u64 {
+	data, marshal_error := json.marshal(fw^)
+	if marshal_error != nil {
+		return 0
+	}
+	defer delete(data)
+	hash : u64 = 14695981039346656037
+	for byte in data {
+		hash ~= u64(byte)
+		hash *= 1099511628211
+	}
+	return hash
 }

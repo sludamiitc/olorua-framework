@@ -10,14 +10,8 @@ import im "vendor:imgui"
 import im_gl3 "vendor:imgui/backends/opengl3"
 import im_sdl3 "vendor:imgui/backends/sdl3"
 import s3 "vendor:sdl3"
-import "../command"
 import "../config"
-import "../engine"
-import "../framework"
-import "../history"
-import "../inference"
-import "../model"
-
+import "../sim"
 MAX_PATH :: 512
 MAX_SYSTEM_ID :: 128
 MAX_RULE :: 8192
@@ -91,26 +85,26 @@ Run_Config_Buffers :: struct {
 }
 
 GUI_State :: struct {
-	snapshot_entries : []framework.Entry,
+	snapshot_entries : []sim.Entry,
 	snapshot_selected : int,
-	log_entries : []framework.Entry,
+	log_entries : []sim.Entry,
 	log_selected : int,
 
 	documents : [dynamic]Document,
 	active_document : int,
-	log : history.Log,
+	log : sim.Log,
 	log_loaded : bool,
 	log_file : string,
 	log_step : int,
-	log_state : framework.Snapshot,
+	log_state : sim.Snapshot,
 	log_state_step : int,
 
-	runtimes : [dynamic]engine.Runtime_Info,
+	runtimes : [dynamic]sim.Runtime_Info,
 	selected_runtime_id : u64,
 
-	fw : framework.Framework,
+	fw : sim.Framework,
 	fw_loaded : bool,
-	fw_phase : engine.Phase,
+	fw_phase : sim.Phase,
 	fw_round : u64,
 
 	selected_system : int,
@@ -125,10 +119,10 @@ GUI_State :: struct {
 
 	run_buffers : Run_Config_Buffers,
 
-	snapshot : engine.Snapshot,
+	snapshot : sim.Runtime_Snapshot,
 	snapshot_version : u64,
 	last_round : u64,
-	last_phase : engine.Phase,
+	last_phase : sim.Phase,
 
 	log_lines : [dynamic]string,
 	log_shown : int,
@@ -487,7 +481,7 @@ set_ui_scale :: proc(scale : f32) {
 	ui_scale_pending = clamp(scale, 0.8, 1.75)
 }
 
-phase_text :: proc(phase : engine.Phase) -> string {
+phase_text :: proc(phase : sim.Phase) -> string {
 	switch phase {
 	case .Idle:
 		return "空闲"
@@ -499,7 +493,7 @@ phase_text :: proc(phase : engine.Phase) -> string {
 	return "未知"
 }
 
-run_status_text :: proc(status : inference.Run_Status) -> string {
+run_status_text :: proc(status : sim.Trace_Status) -> string {
 	switch status {
 	case .Ok:
 		return "完成"
@@ -598,7 +592,7 @@ draw_toolbar :: proc(pos : im.Vec2, size : im.Vec2) {
 	if icon_button(cstring("\uE72A"), cstring("单步推理")) {
 		runtime := selected_runtime()
 		if runtime != nil {
-			engine.request_runtime_step(runtime, state.fw.framework_param.time_delta,
+			sim.request_runtime_step(runtime, state.fw.framework_param.time_delta,
 				state.fw.framework_param.real_time_delta)
 		}
 	}
@@ -608,7 +602,7 @@ draw_toolbar :: proc(pos : im.Vec2, size : im.Vec2) {
 	if icon_button(cstring("\uE768"), cstring("开始自动推理")) {
 		runtime := selected_runtime()
 		if runtime != nil {
-			engine.request_runtime_start(runtime, state.fw.framework_param.time_delta,
+			sim.request_runtime_start(runtime, state.fw.framework_param.time_delta,
 				state.fw.framework_param.real_time_delta)
 		}
 	}
@@ -618,7 +612,7 @@ draw_toolbar :: proc(pos : im.Vec2, size : im.Vec2) {
 	if icon_button(cstring("\uE71A"), cstring("停止")) {
 		runtime := selected_runtime()
 		if runtime != nil {
-			engine.request_runtime_stop(runtime)
+			sim.request_runtime_stop(runtime)
 			log_line("请求停止实例 #%d", runtime.id)
 		}
 	}
@@ -728,11 +722,11 @@ sync_workspace :: proc() {
 		return
 	}
 
-	version := engine.runtime_snapshot_version(runtime)
+	version := sim.runtime_snapshot_version(runtime)
 	if version == state.snapshot_version {
 		return
 	}
-	engine.copy_runtime_snapshot(runtime, &state.snapshot)
+	sim.copy_runtime_snapshot(runtime, &state.snapshot)
 	state.snapshot_version = version
 
 	if state.fw_phase == .Idle {
@@ -768,8 +762,8 @@ draw_debug_panel :: proc(pos : im.Vec2, size : im.Vec2) {
 				if len(report.systems) == 0 {
 					im.TextDisabled(cstring("尚无推理记录"))
 				} else {
-					im.Text(cstring("第 %d 轮　推理 %.2fs　等待 %.2fs　%s"), report.round, report.elapsed,
-						report.wait_elapsed, fmt_cstring(report.ok ? "成功" : "失败"))
+					im.Text(cstring("第 %d 轮　推理 %.2fs　%s"), report.round, report.elapsed,
+						fmt_cstring(report.ok ? "成功" : "失败"))
 					for &system in report.systems {
 						im.PushID(fmt_cstring("trace_%s", system.system_id))
 						im.SetNextItemOpen(true, .FirstUseEver)
@@ -848,7 +842,7 @@ draw_run_control_panel :: proc(pos : im.Vec2, size : im.Vec2) {
 		im.SetNextItemWidth(160)
 		im.InputDouble(cstring("time_delta"), &time_delta, 0.1, 1.0, "%.2f")
 		if im.IsItemDeactivatedAfterEdit() && time_delta != state.fw.framework_param.time_delta {
-			submit_command(command.Command{
+			submit_command(sim.Command{
 				kind = .SetFrameworkParameter,
 				framework_param = model_framework_parameter(
 					time_delta, state.fw.framework_param.real_time_delta),
@@ -859,7 +853,7 @@ draw_run_control_panel :: proc(pos : im.Vec2, size : im.Vec2) {
 		im.InputDouble(cstring("real_time_delta"), &real_time_delta, 0.1, 1.0, "%.2f")
 		if im.IsItemDeactivatedAfterEdit() &&
 		   real_time_delta != state.fw.framework_param.real_time_delta {
-			submit_command(command.Command{
+			submit_command(sim.Command{
 				kind = .SetFrameworkParameter,
 				framework_param = model_framework_parameter(
 					state.fw.framework_param.time_delta, real_time_delta),
@@ -872,21 +866,21 @@ draw_run_control_panel :: proc(pos : im.Vec2, size : im.Vec2) {
 		runtime := selected_runtime()
 		im.BeginDisabled(!idle)
 		if button_primary(cstring("单步推理")) {
-			engine.request_runtime_step(runtime, state.fw.framework_param.time_delta,
+			sim.request_runtime_step(runtime, state.fw.framework_param.time_delta,
 				state.fw.framework_param.real_time_delta)
 		}
 		im.EndDisabled()
 		im.SameLine()
 		im.BeginDisabled(!idle)
 		if button_primary(cstring("开始自动推理")) {
-			engine.request_runtime_start(runtime, state.fw.framework_param.time_delta,
+			sim.request_runtime_start(runtime, state.fw.framework_param.time_delta,
 				state.fw.framework_param.real_time_delta)
 		}
 		im.EndDisabled()
 		im.SameLine()
 		im.BeginDisabled(idle)
 		if button_danger(cstring("停止")) {
-			engine.request_runtime_stop(runtime)
+			sim.request_runtime_stop(runtime)
 			log_line("请求停止实例 #%d", runtime.id)
 		}
 		im.EndDisabled()
@@ -897,8 +891,8 @@ draw_run_control_panel :: proc(pos : im.Vec2, size : im.Vec2) {
 	end_panel()
 }
 
-model_framework_parameter :: proc(time_delta : f64, real_time_delta : f64) -> model.FrameworkParameter {
-	return model.FrameworkParameter{time_delta = time_delta, real_time_delta = real_time_delta}
+model_framework_parameter :: proc(time_delta : f64, real_time_delta : f64) -> sim.FrameworkParameter {
+	return sim.FrameworkParameter{time_delta = time_delta, real_time_delta = real_time_delta}
 }
 
 sync_run_config_buffers :: proc() {
@@ -1097,7 +1091,7 @@ draw_export_modal :: proc() {
 		im.TextUnformatted(fmt_cstring("%s", state.export_filename))
 		im.Spacing()
 		if button_primary(cstring("保存")) {
-			path := framework.unique_file_path(export_dir(state.export_kind), state.export_filename)
+			path := sim.unique_file_path(export_dir(state.export_kind), state.export_filename)
 			do_export(state.export_kind, path)
 			delete(path)
 			im.CloseCurrentPopup()
@@ -1329,15 +1323,15 @@ draw_menu_bar :: proc() {
 			idle := info == nil || info.phase == .Idle
 			has_runtime := info != nil
 			if im.MenuItem(cstring("单步推理"), nil, false, has_runtime && idle) {
-				engine.request_runtime_step(selected_runtime(), state.fw.framework_param.time_delta,
+				sim.request_runtime_step(selected_runtime(), state.fw.framework_param.time_delta,
 					state.fw.framework_param.real_time_delta)
 			}
 			if im.MenuItem(cstring("开始自动推理"), nil, false, has_runtime && idle) {
-				engine.request_runtime_start(selected_runtime(), state.fw.framework_param.time_delta,
+				sim.request_runtime_start(selected_runtime(), state.fw.framework_param.time_delta,
 					state.fw.framework_param.real_time_delta)
 			}
 			if im.MenuItem(cstring("停止"), nil, false, has_runtime && !idle) {
-				engine.request_runtime_stop(selected_runtime())
+				sim.request_runtime_stop(selected_runtime())
 			}
 			im.EndMenu()
 		}
@@ -1355,8 +1349,8 @@ init_state :: proc() {
 	state.log_state_step = -1
 	append(&state.documents, Document{kind = .System_Editor, open = true})
 	state.active_document = 0
-	_ = os.make_directory_all(framework.FRAMEWORK_DIR)
-	_ = os.make_directory_all(history.LOG_DIR)
+	_ = os.make_directory_all(sim.FRAMEWORK_DIR)
+	_ = os.make_directory_all(sim.LOG_DIR)
 	sync_run_config_buffers()
 	refresh_libraries()
 	log_line("Olorua 推理框架编辑器已启动")
@@ -1412,28 +1406,28 @@ destroy_gui :: proc() {
 	im_gl3.Shutdown()
 	im.DestroyContext()
 
-	framework.destroy_framework(&state.fw)
-	framework.destroy_entries(state.snapshot_entries)
-	framework.destroy_entries(state.log_entries)
+	sim.destroy_framework(&state.fw)
+	sim.destroy_entries(state.snapshot_entries)
+	sim.destroy_entries(state.log_entries)
 	for &document in state.documents {
 		delete(document.file)
 	}
 	delete(state.documents)
 	if state.log_loaded {
-		history.destroy_log(&state.log)
+		sim.destroy_log(&state.log)
 	}
-	framework.destroy_framework(&state.log_state)
+	sim.destroy_framework(&state.log_state)
 	delete(state.log_file)
 	delete(state.export_filename)
 	delete(state.delete_file)
-	engine.destroy_runtime_infos(&state.runtimes)
+	sim.destroy_runtime_infos(&state.runtimes)
 	delete(state.runtimes)
 	for &event_buffer in state.event_buffers {
 		delete(event_buffer.delta_names)
 	}
 	delete(state.event_buffers)
 	delete(state.param_buffers)
-	engine.destroy_snapshot(&state.snapshot)
+	sim.destroy_snapshot(&state.snapshot)
 	for line in state.log_lines {
 		delete(line)
 	}

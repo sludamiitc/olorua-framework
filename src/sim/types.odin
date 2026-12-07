@@ -1,5 +1,4 @@
-package model
-
+package sim
 Param :: struct {
 	param : string `json:"param"`,
 	value : f64 `json:"value"`,
