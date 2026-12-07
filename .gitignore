@@ -1,0 +1,73 @@
+# =====================================================================
+# Olorua 仓库忽略规则
+# 原则：进仓库的是「代码 / 文档 / 可复现的测试脚本」，
+#       不进仓库的是「数据、产物、第三方源码、密钥、本地运行状态」。
+# =====================================================================
+
+# ---------- 密钥与个人数据（绝不能进仓库） ----------
+keys.txt
+*.key
+*.pem
+session.txt
+resource/config.json
+
+# 保留配置模板（无密钥，供新人复制）
+!resource/config.example.json
+
+# ---------- 运行时数据（体积大 / 每次运行都变） ----------
+resource/logs/
+resource/reports/
+resource/app_logs/
+resource/snapshots/
+resource/imgui.ini
+resource/ui_layout.txt
+resource/ui_scale.txt
+resource/fonts/
+
+# ---------- 数据包（走 release 分发，不进 git） ----------
+packages/
+olorua_18yo_male_package/
+
+# ---------- 构建产物 ----------
+dist/
+build/
+*.exe
+*.dll
+*.pdb
+*.obj
+*.zip
+*.7z
+*.tar.gz
+*.jsonl
+
+# ---------- 第三方源码 / 预编译库 ----------
+dep/
+
+# ---------- 本地工具与 IDE 状态 ----------
+.vs/
+.idea/
+.vscode/
+.agents/
+.dsh/*
+!/.dsh/skills/
+
+# ---------- 探针产物（探针源码要进仓库，产物不要） ----------
+probe/**/*.exe
+probe/**/*.jsonl
+probe/**/out.txt
+probe/**/err.txt
+probe/**/mock_out.txt
+probe/**/mock_err.txt
+probe/**/screenshot*.png
+tests/**/*.exe
+probe/**/screenshots/
+probe/**/*.png
+probe/**/*.bmp
+probe/**/*.log
+
+# ---------- 杂项 ----------
+*.tmp
+*.bak
+*.orig
+Thumbs.db
+desktop.ini

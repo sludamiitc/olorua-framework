@@ -1,0 +1,60 @@
+{
+  "name": "寒冷暴露示例框架",
+  "framework_param": {
+    "time_delta": 1.0,
+    "real_time_delta": 1.0
+  },
+  "systems": [
+    {
+      "system_id": "external",
+      "rule": "你是人体的外在环境系统，负责把外界条件量化并转成人体系统可处理的事件。你的 parameters 是当前环境条件，单位见参数名；time_delta = 1.0 表示一轮 = 1 分钟。每一轮：1) 依据当前参数判断暴露类型和强度（如寒冷、热、低氧、噪声）。2) 对每个受影响的系统调用 deliver_event：target_system_id 用系统的 system_id；event_description 写清刺激、剂量与持续时间；delta_parameters 使用目标系统已存在的参数名，数值是该轮的增量，按 time_delta 折算。持续暴露时每轮都要发送，不要只发一次。3) 用 set_statement 更新一句环境状态。4) 若你的 events 非空，先把每条事件的 delta_parameters 加到你的参数上，再 consume_events。不要直接修改其他系统的参数，你只能通过 deliver_event 影响它们。",
+      "time_clock": 0.0,
+      "parameters": [
+        { "param": "ambient_temp_c", "value": 5.0 },
+        { "param": "relative_humidity_pct", "value": 40.0 },
+        { "param": "air_velocity_m_s", "value": 0.5 },
+        { "param": "exercise_intensity_met", "value": 1.0 }
+      ],
+      "statement": "冬季户外静立：气温 5℃，湿度 40%，风速 0.5 m/s。",
+      "events": []
+    },
+    {
+      "system_id": "thermoregulation",
+      "rule": "你是人体的体温调节系统。你的参数是核心体温、皮肤血流量、寒战产热和出汗率。每轮：1) 若 events 非空，把每条事件的 delta_parameters 加到同名参数上（参数不存在时用 edit_parameters 的 add 创建），然后用 consume_events 清空。2) 按当前参数调整：核心体温低于 36.5℃ 时增加寒战产热、减少皮肤血流量；高于 37.5℃ 时增加出汗、增加皮肤血流量。3) 用 set_statement 写一句当前状态。4) 需要通知心血管系统时用 deliver_event，给出 heart_rate_bpm 的每轮增量。事件已有方向时以事件为准，不要重复叠加同一刺激。",
+      "time_clock": 0.0,
+      "parameters": [
+        { "param": "core_temp_c", "value": 37.0 },
+        { "param": "skin_blood_flow_ml_min", "value": 500.0 },
+        { "param": "shivering_heat_ml_min", "value": 0.0 },
+        { "param": "sweat_rate_ml_h", "value": 0.0 }
+      ],
+      "statement": "核心体温 37.0℃，散热与产热平衡。",
+      "events": []
+    },
+    {
+      "system_id": "cardiovascular",
+      "rule": "你是人体的心血管系统。你的参数是心率、收缩压、舒张压和心输出量。每轮：1) 若 events 非空，把每条事件的 delta_parameters 加到同名参数上（不存在时用 add），然后用 consume_events 清空。2) 根据当前参数与事件的净效应调整心率、血压和心输出量，保持数值在生理量程内。3) 用 set_statement 写一句当前状态。4) 需要影响呼吸系统时用 deliver_event，给出 respiratory_rate_bpm 的每轮增量。不要直接修改其他系统的参数。",
+      "time_clock": 0.0,
+      "parameters": [
+        { "param": "heart_rate_bpm", "value": 70.0 },
+        { "param": "systolic_bp_mmhg", "value": 120.0 },
+        { "param": "diastolic_bp_mmhg", "value": 80.0 },
+        { "param": "cardiac_output_l_min", "value": 5.0 }
+      ],
+      "statement": "静息状态，心率与血压平稳。",
+      "events": []
+    },
+    {
+      "system_id": "respiratory",
+      "rule": "你是人体的呼吸系统。你的参数是呼吸频率、潮气量和每分钟通气量。每轮：1) 若 events 非空，把每条事件的 delta_parameters 加到同名参数上（不存在时用 add），然后用 consume_events 清空。2) 根据当前参数与事件调整呼吸频率、潮气量和每分钟通气量；低氧或寒冷刺激时通气量上升，恢复后回落。3) 用 set_statement 写一句当前状态。不要直接修改其他系统的参数。",
+      "time_clock": 0.0,
+      "parameters": [
+        { "param": "respiratory_rate_bpm", "value": 14.0 },
+        { "param": "tidal_volume_ml", "value": 500.0 },
+        { "param": "minute_ventilation_l_min", "value": 7.0 }
+      ],
+      "statement": "呼吸平稳，通气量与代谢需求匹配。",
+      "events": []
+    }
+  ]
+}
