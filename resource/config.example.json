@@ -1,0 +1,7 @@
+{
+  "api_key": "在这里填你的 API key",
+  "base_url": "https://api.deepseek.com/chat/completions",
+  "model_name": "deepseek-flash",
+  "reasoning_effort": "max",
+  "max_tokens": 8192
+}
