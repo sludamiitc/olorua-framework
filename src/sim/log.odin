@@ -29,6 +29,7 @@ Source :: enum {
 	Agent,
 	Test,
 	Framework,
+	Environment,
 }
 
 Log_Header :: struct {

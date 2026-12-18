@@ -3,5 +3,6 @@
   "base_url": "https://api.deepseek.com/chat/completions",
   "model_name": "deepseek-flash",
   "reasoning_effort": "max",
-  "max_tokens": 8192
+  "max_tokens": 8192,
+  "max_concurrency": 3
 }

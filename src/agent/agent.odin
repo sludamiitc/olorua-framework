@@ -4,6 +4,7 @@ import "vendor:curl"
 import "core:encoding/json"
 import "core:strings"
 import "core:c"
+import "core:sync"
 import "base:runtime"
 
 Message :: struct {
@@ -161,11 +162,46 @@ make_headers :: proc(auth_header, accept: string) -> ^curl.slist {
 	return headers
 }
 
+
+Concurrency_State :: struct {
+	mutex : sync.Mutex,
+	cond : sync.Cond,
+	limit : int,
+	active : int,
+}
+
+concurrency : Concurrency_State
+
+set_concurrency_limit :: proc(limit : int) {
+	sync.mutex_lock(&concurrency.mutex)
+	concurrency.limit = limit
+	sync.mutex_unlock(&concurrency.mutex)
+	sync.cond_broadcast(&concurrency.cond)
+}
+
+acquire_concurrency :: proc() {
+	sync.mutex_lock(&concurrency.mutex)
+	for concurrency.limit > 0 && concurrency.active >= concurrency.limit {
+		sync.cond_wait(&concurrency.cond, &concurrency.mutex)
+	}
+	concurrency.active += 1
+	sync.mutex_unlock(&concurrency.mutex)
+}
+
+release_concurrency :: proc() {
+	sync.mutex_lock(&concurrency.mutex)
+	concurrency.active -= 1
+	sync.cond_signal(&concurrency.cond)
+	sync.mutex_unlock(&concurrency.mutex)
+}
+
 post_json :: proc(s: ^Session, payload: []byte, body: ^[dynamic]byte) -> CurlResult {
 	h := s.handle
 	if h == nil {
 		return CurlResult{code = .E_FAILED_INIT}
 	}
+	acquire_concurrency()
+	defer release_concurrency()
 	curl.easy_reset(h)
 
 	sink := Write_Sink{

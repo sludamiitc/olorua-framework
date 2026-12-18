@@ -46,6 +46,7 @@ Report :: struct {
 	death : sim.Death `json:"death"`,
 	log : string `json:"log"`,
 	snapshot : string `json:"snapshot"`,
+	trace : string `json:"trace"`,
 	report_ok : bool `json:"report_ok"`,
 }
 

@@ -1,0 +1,8 @@
+{
+  "task_id": "cold_exposure",
+  "manual": "tester",
+  "goal": "观察 5℃ 寒冷刺激下心血管与神经系统是否能产生合理代偿",
+  "stop_when": "max_rounds",
+  "max_rounds": 2,
+  "notes": "每轮施加一次寒冷暴露，观察心率与交感张力的变化是否合理"
+}

@@ -22,6 +22,7 @@ Kind :: enum {
 	SetSystemFailure,
 	InjectEvent,
 	AdvanceClock,
+	SetEnvironment,
 }
 
 Indexed_Param :: struct {
@@ -53,6 +54,7 @@ Command :: struct {
 	delta_param : Param `json:"delta_param"`,
 	system : System `json:"system"`,
 	framework_param : FrameworkParameter `json:"framework_param"`,
+	environment : Environment `json:"environment"`,
 	failed : bool `json:"failed"`,
 	reason : string `json:"reason,omitempty"`,
 
@@ -69,6 +71,7 @@ Command :: struct {
 	added_delta_name : string `json:"added_delta_name,omitempty"`,
 	removed_system : System `json:"removed_system"`,
 	old_framework_param : FrameworkParameter `json:"old_framework_param"`,
+	old_environment : Environment `json:"old_environment"`,
 	old_failed : bool `json:"old_failed"`,
 	old_reason : string `json:"old_reason,omitempty"`,
 
@@ -95,6 +98,19 @@ destroy_params :: proc(params : []Param, allocator := context.allocator) {
 		delete(param.param, allocator)
 	}
 	delete(params, allocator)
+}
+
+clone_environment :: proc(environment : Environment, allocator := context.allocator) -> Environment {
+	return Environment{
+		description = strings.clone(environment.description, allocator),
+		parameters = clone_params(environment.parameters, allocator),
+	}
+}
+
+destroy_environment :: proc(environment : ^Environment, allocator := context.allocator) {
+	delete(environment.description, allocator)
+	destroy_params(environment.parameters, allocator)
+	environment^ = {}
 }
 
 clone_event :: proc(event : SystemEvent, allocator := context.allocator) -> SystemEvent {
@@ -170,6 +186,7 @@ clone_command :: proc(cmd : Command, allocator := context.allocator) -> Command 
 		delta_param = clone_param(cmd.delta_param, allocator),
 		system = clone_system(cmd.system, allocator),
 		framework_param = cmd.framework_param,
+		environment = clone_environment(cmd.environment, allocator),
 		old_statement = strings.clone(cmd.old_statement, allocator),
 		old_rule = strings.clone(cmd.old_rule, allocator),
 		old_description = strings.clone(cmd.old_description, allocator),
@@ -178,6 +195,7 @@ clone_command :: proc(cmd : Command, allocator := context.allocator) -> Command 
 		old_delta_param = clone_param(cmd.old_delta_param, allocator),
 		removed_system = clone_system(cmd.removed_system, allocator),
 		old_framework_param = cmd.old_framework_param,
+		old_environment = clone_environment(cmd.old_environment, allocator),
 		failed = cmd.failed,
 		reason = strings.clone(cmd.reason, allocator),
 		old_failed = cmd.old_failed,
@@ -251,6 +269,8 @@ destroy_command :: proc(cmd : ^Command, allocator := context.allocator) {
 	delete(cmd.removed_events)
 	delete(cmd.old_delta_param.param, allocator)
 	destroy_system(&cmd.removed_system, allocator)
+	destroy_environment(&cmd.environment, allocator)
+	destroy_environment(&cmd.old_environment, allocator)
 	delete(cmd.added_delta_name, allocator)
 	delete(cmd.reason, allocator)
 	delete(cmd.old_reason, allocator)
@@ -356,6 +376,15 @@ command_apply :: proc(fw : ^Framework, cmd : ^Command) -> bool {
 	if cmd.kind == .SetFrameworkParameter {
 		cmd.old_framework_param = fw.framework_param
 		fw.framework_param = cmd.framework_param
+		cmd.applied = true
+		return true
+	}
+
+	if cmd.kind == .SetEnvironment {
+		destroy_environment(&cmd.old_environment)
+		cmd.old_environment = clone_environment(fw.environment)
+		destroy_environment(&fw.environment)
+		fw.environment = clone_environment(cmd.environment)
 		cmd.applied = true
 		return true
 	}
@@ -533,6 +562,9 @@ command_undo :: proc(fw : ^Framework, cmd : ^Command) -> bool {
 		}
 	case .SetFrameworkParameter:
 		fw.framework_param = cmd.old_framework_param
+	case .SetEnvironment:
+		destroy_environment(&fw.environment)
+		fw.environment = clone_environment(cmd.old_environment)
 	case .AddSystem:
 		if valid_system(fw, cmd.system_index) {
 			remove_system(fw, int(cmd.system_index))

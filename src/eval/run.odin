@@ -19,6 +19,9 @@ Run_Options :: struct {
 	max_tokens : u32,
 	max_rounds : int,
 	delta : f64,
+	backend : string,
+	sim_exe : string,
+	generator : string,
 }
 
 Run_Result :: struct {
@@ -47,8 +50,8 @@ Round_View :: struct {
 	death : sim.Death `json:"death"`,
 }
 
-all_failed :: proc(s : ^sim.Sim) -> bool {
-	systems := sim.snapshot_ptr(s).systems
+all_failed :: proc(fw : ^sim.Framework) -> bool {
+	systems := fw.systems
 	if len(systems) == 0 {
 		return false
 	}
@@ -60,7 +63,7 @@ all_failed :: proc(s : ^sim.Sim) -> bool {
 	return true
 }
 
-round_message :: proc(s : ^sim.Sim, trace : ^sim.Step_Trace, round : u64) -> string {
+round_message :: proc(fw : ^sim.Framework, trace : ^sim.Step_Trace, round : u64) -> string {
 	view := Round_View{
 		round = round,
 		ok = trace.ok,
@@ -69,7 +72,7 @@ round_message :: proc(s : ^sim.Sim, trace : ^sim.Step_Trace, round : u64) -> str
 		failures = trace.failures,
 		death = trace.death,
 	}
-	systems := sim.snapshot_ptr(s).systems
+	systems := fw.systems
 	views := make([]System_View, len(systems), context.temp_allocator)
 	for &system, index in systems {
 		views[index] = System_View{
@@ -110,23 +113,20 @@ strip_fences :: proc(text : string) -> string {
 }
 
 apply_injections :: proc(
-	s : ^sim.Sim,
+	backend : ^Backend,
+	fw : ^sim.Framework,
 	injections : ^[dynamic]Injection,
 	stimuli : ^[dynamic]Stimulus_Row,
 	round : u64,
 ) {
 	for &injection in injections {
-		index, found := system_index_by_id(sim.snapshot_ptr(s), injection.system_id)
+		index, found := system_index_by_id(fw, injection.system_id)
 		if !found {
 			continue
 		}
-		event := sim.SystemEvent{
-			delta_parameters = injection.deltas,
-			event_description = injection.description,
-		}
-		seq := sim.max_position(s)
-		if sim.inject_event(s, seq, index, event, round) != .Ok {
-			sim.destroy_event(&event)
+		seq := backend_max_seq(backend)
+		_, injected := backend_inject(backend, seq, injection.system_id, injection.description, injection.deltas, round)
+		if !injected {
 			continue
 		}
 		row := Stimulus_Row{
@@ -169,9 +169,9 @@ truncate_utf8 :: proc(text : string, limit : int) -> string {
 	return text[:cut]
 }
 
-print_round :: proc(round : int, s : ^sim.Sim, trace : ^sim.Step_Trace, result : sim.Step_Result, stimuli : []Stimulus_Row) {
+print_round :: proc(round : int, fw : ^sim.Framework, trace : ^sim.Step_Trace, result : sim.Step_Result, stimuli : []Stimulus_Row) {
 	fmt.printf("[%02d] %v  commands=%d  seq %d→%d  %.1fs\n", round, result.outcome, len(trace.commands), result.seq_before, result.seq_after, trace.elapsed)
-	for &system in sim.snapshot_ptr(s).systems {
+	for &system in fw.systems {
 		fmt.printf("     %-18s t=%5.0f", system.system_id, system.time_clock)
 		for param in system.parameters {
 			fmt.printf(" %s=%.1f", param.param, param.value)
@@ -214,31 +214,20 @@ run :: proc(opts : Run_Options) -> (Run_Result, bool) {
 	}
 	defer delete(manual_text)
 
-	fw, framework_ok := sim.load_framework(opts.framework_path)
-	if !framework_ok {
-		set_error("框架载入失败: %s", sim.get_error())
+	effort, _ := config.reasoning_effort_from_string(opts.reasoning_effort)
+
+	backend : Backend
+	if !backend_open(&backend, opts) {
+		return {}, false
+	}
+	defer backend_close(&backend)
+
+	fw, state_ok := backend_state(&backend)
+	if !state_ok {
+		set_error("读取初始状态失败")
 		return {}, false
 	}
 	defer sim.destroy_framework(&fw)
-
-	effort, _ := config.reasoning_effort_from_string(opts.reasoning_effort)
-	header := sim.Log_Header{
-		model = opts.model_name,
-		base_url = opts.base_url,
-		reasoning_effort = opts.reasoning_effort,
-		max_tokens = int(opts.max_tokens),
-		tool_round_limit = sim.MAX_TOOL_ROUNDS,
-	}
-	s := sim.open(&fw, header)
-	defer sim.close(s)
-
-	ctx : sim.Context
-	if !sim.init_inference(&ctx, sim.snapshot_ptr(s), opts.model_name, opts.api_key, opts.base_url, effort, opts.max_tokens) {
-		set_error("推理会话初始化失败")
-		return {}, false
-	}
-	defer sim.destroy_inference(&ctx)
-	sim.bind(s, sim.generate, &ctx)
 
 	tester_agent := agent.init_agent(opts.model_name, opts.api_key, opts.base_url)
 	defer agent.destroy_agent(&tester_agent)
@@ -280,6 +269,29 @@ run :: proc(opts : Run_Options) -> (Run_Result, bool) {
 		delete(stimuli)
 	}
 
+	os.make_directory_all(opts.out_dir)
+	os.make_directory_all(sim.LOG_DIR)
+	os.make_directory_all(sim.FRAMEWORK_DIR)
+	os.make_directory_all(TRACE_DIR)
+
+	stamp := sim.timestamp_stamp()
+	defer delete(stamp)
+	clean_name := sim.sanitize_name(fw.name)
+	defer delete(clean_name)
+	stem := fmt.aprintf("%s_%s_%s", clean_name, task.task_id, stamp)
+	defer delete(stem)
+
+	log_path := fmt.aprintf("%s/%s.jsonl", sim.LOG_DIR, stem)
+	defer delete(log_path)
+	snapshot_path := fmt.aprintf("%s/%s.json", sim.FRAMEWORK_DIR, stem)
+	defer delete(snapshot_path)
+	report_path := fmt.aprintf("%s/%s.json", opts.out_dir, stem)
+	trace_path := fmt.aprintf("%s/%s.jsonl", TRACE_DIR, stem)
+	defer delete(trace_path)
+
+	trace_buffer : [dynamic]byte
+	defer delete(trace_buffer)
+
 	end_reason := ""
 	rounds := 0
 	fmt.printf("=== 测试开始 ===\n框架: %s\n任务: %s   手册: %s   轮数上限: %d   步长: %.1f\n模型: %s\n------------------------------------------------------------\n", fw.name, task.task_id, task.manual, max_rounds, delta, opts.model_name)
@@ -288,11 +300,15 @@ run :: proc(opts : Run_Options) -> (Run_Result, bool) {
 
 	for round in 1 ..= max_rounds {
 		trace : sim.Step_Trace
-		result := sim.step(s, sim.Step_Request{delta = delta, round = u64(round)}, &trace)
+		result := backend_step(&backend, sim.Step_Request{delta = delta, round = u64(round)}, &trace)
 		rounds = round
 		stimuli_before := len(stimuli)
+		_ = append_trace_rows(&trace_buffer, u64(round), result.seq_before, result.seq_after, &trace)
+		_ = flush_trace(trace_path, &trace_buffer)
+		sim.destroy_framework(&fw)
+		fw, _ = backend_state(&backend)
 		if result.outcome == .Rejected {
-			print_round(round, s, &trace, result, nil)
+			print_round(round, &fw, &trace, result, nil)
 			end_reason = strings.clone("round_failed")
 			sim.destroy_step_trace(&trace)
 			break
@@ -308,14 +324,14 @@ run :: proc(opts : Run_Options) -> (Run_Result, bool) {
 			death_round = u64(round)
 		}
 
-		message := round_message(s, &trace, u64(round))
+		message := round_message(&fw, &trace, u64(round))
 		add_message(&tester.session, "user", message)
 		delete(message)
 
 		injections : [dynamic]Injection
-		_ = tester_tool_loop(&tester, sim.snapshot_ptr(s), &injections)
-		apply_injections(s, &injections, &stimuli, u64(round))
-		print_round(round, s, &trace, result, stimuli[stimuli_before:])
+		_ = tester_tool_loop(&tester, &fw, &injections)
+		apply_injections(&backend, &fw, &injections, &stimuli, u64(round))
+		print_round(round, &fw, &trace, result, stimuli[stimuli_before:])
 		for &injection in injections {
 			destroy_injection(&injection)
 		}
@@ -326,7 +342,7 @@ run :: proc(opts : Run_Options) -> (Run_Result, bool) {
 			end_reason = strings.clone("death")
 			break
 		}
-		if task.stop_when == "all_failed" && all_failed(s) {
+		if task.stop_when == "all_failed" && all_failed(&fw) {
 			end_reason = strings.clone("all_failed")
 			break
 		}
@@ -367,25 +383,7 @@ run :: proc(opts : Run_Options) -> (Run_Result, bool) {
 		body.summary = strings.clone(raw)
 	}
 
-	os.make_directory_all(opts.out_dir)
-	os.make_directory_all(sim.LOG_DIR)
-	os.make_directory_all(sim.FRAMEWORK_DIR)
-
-	stamp := sim.timestamp_stamp()
-	defer delete(stamp)
-	clean_name := sim.sanitize_name(fw.name)
-	defer delete(clean_name)
-	stem := fmt.aprintf("%s_%s_%s", clean_name, task.task_id, stamp)
-	defer delete(stem)
-
-	log_path := fmt.aprintf("%s/%s.jsonl", sim.LOG_DIR, stem)
-	defer delete(log_path)
-	snapshot_path := fmt.aprintf("%s/%s.json", sim.FRAMEWORK_DIR, stem)
-	defer delete(snapshot_path)
-	report_path := fmt.aprintf("%s/%s.json", opts.out_dir, stem)
-
-	_ = sim.save_log(s, log_path)
-	_ = sim.save_snapshot(s, snapshot_path)
+	_ = backend_save(&backend, log_path, snapshot_path)
 
 	report := Report{
 		schema = 1,
@@ -400,6 +398,7 @@ run :: proc(opts : Run_Options) -> (Run_Result, bool) {
 		death = death,
 		log = log_path,
 		snapshot = snapshot_path,
+		trace = trace_path,
 		report_ok = report_ok,
 	}
 	if !write_report(&report, report_path) {
@@ -428,6 +427,6 @@ run :: proc(opts : Run_Options) -> (Run_Result, bool) {
 	delete(body.issues)
 	delete(body.summary)
 
-	fmt.printf("报告: %s\n日志: %s\n快照: %s\n", report_path, log_path, snapshot_path)
+	fmt.printf("报告: %s\n日志: %s\n快照: %s\n轨迹: %s\n", report_path, log_path, snapshot_path, trace_path)
 	return Run_Result{report_path = report_path, end_reason = end_reason, rounds = rounds}, true
 }

@@ -12,9 +12,15 @@ FRAMEWORK_DIR :: "resource/snapshots"
 
 FRAMEWORK_SUFFIX :: ".json"
 
+Environment :: struct {
+	description : string `json:"description"`,
+	parameters : []Param `json:"parameters"`,
+}
+
 Framework :: struct {
 	name : string `json:"name"`,
 	framework_param : FrameworkParameter `json:"framework_param"`,
+	environment : Environment `json:"environment"`,
 	systems : []System `json:"systems"`,
 }
 
@@ -51,6 +57,7 @@ empty_framework :: proc() -> Framework {
 	return Framework{
 		name = strings.clone("新建框架"),
 		framework_param = FrameworkParameter{time_delta = 1.0, real_time_delta = 0.0},
+	environment = Environment{description = strings.clone("未设置环境")},
 	}
 }
 
@@ -77,6 +84,16 @@ validate_framework :: proc(fw : ^Framework) -> bool {
 	   fw.framework_param.real_time_delta < 0.0 {
 		set_error("framework_param.real_time_delta 必须是不小于 0 的有限数值")
 		return false
+	}
+	for &param, index in fw.environment.parameters {
+		if param.param == "" {
+			set_error("environment.parameters[%d].param 不能为空", index)
+			return false
+		}
+		if math.is_nan(param.value) || math.is_inf(param.value) {
+			set_error("environment.parameters[%d].value 必须是有限数值", index)
+			return false
+		}
 	}
 	if len(fw.systems) == 0 {
 		set_error("框架至少需要一个系统")
@@ -182,6 +199,7 @@ destroy_framework :: proc(fw : ^Framework) {
 		return
 	}
 	delete(fw.name)
+	destroy_environment(&fw.environment)
 	for &system in fw.systems {
 		destroy_system(&system)
 	}
@@ -204,6 +222,7 @@ clone_framework :: proc(fw : ^Framework) -> Framework {
 	result := Framework{
 		name = strings.clone(fw.name),
 		framework_param = fw.framework_param,
+		environment = clone_environment(fw.environment),
 	}
 	if len(fw.systems) > 0 {
 		result.systems = make([]System, len(fw.systems))
@@ -606,6 +625,10 @@ unique_file_path :: proc(dir, filename : string, allocator := context.allocator)
 	}
 	return file_path(dir, filename, allocator)
 }
+framework_hash :: proc(fw : ^Framework) -> u64 {
+	return hash_framework(fw)
+}
+
 hash_framework :: proc(fw : ^Framework) -> u64 {
 	data, marshal_error := json.marshal(fw^)
 	if marshal_error != nil {

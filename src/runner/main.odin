@@ -7,6 +7,7 @@ import "vendor:curl"
 import config "../config"
 import eval "../eval"
 import log "../log"
+import "../agent"
 import "../sim"
 
 usage :: proc() {
@@ -21,6 +22,9 @@ usage :: proc() {
 	fmt.eprintln("  --max-tokens <n>")
 	fmt.eprintln("  --rounds <n>         覆盖任务里的 max_rounds")
 	fmt.eprintln("  --delta <f64>        每轮仿真步长，默认沿用框架的 time_delta")
+	fmt.eprintln("  --backend <inproc|channel>  推理器后端，默认 inproc")
+	fmt.eprintln("  --sim-exe <path>     channel 后端的 olorua-sim.exe 路径，默认取可执行文件同目录")
+	fmt.eprintln("  --generator <llm|scripted>  channel 子进程的生成器，默认 llm")
 }
 
 main :: proc() {
@@ -74,6 +78,15 @@ main :: proc() {
 				opts.delta = parsed
 			}
 			index += 2
+		case "--backend":
+			opts.backend = value
+			index += 2
+		case "--sim-exe":
+			opts.sim_exe = value
+			index += 2
+		case "--generator":
+			opts.generator = value
+			index += 2
 		case "--help":
 			usage()
 			return
@@ -94,6 +107,7 @@ main :: proc() {
 		if opts.model_name == "" { opts.model_name = loaded.model_name }
 		if opts.reasoning_effort == "" { opts.reasoning_effort = loaded.reasoning_effort }
 		if opts.max_tokens == 0 { opts.max_tokens = loaded.max_tokens }
+		agent.set_concurrency_limit(loaded.max_concurrency)
 	} else {
 		fmt.eprintln("运行配置载入失败:", config.get_error())
 	}

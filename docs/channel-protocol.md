@@ -1,8 +1,8 @@
 
-# 推理器 ⇄ 父进程 信道标准 v1（草案）
+# 推理器 ⇄ 父进程 信道标准 v1
 
-> 状态：设计草案，未实现。
-> 适用：olorua-sim（推理器，持有一局状态）与任意父进程（评测器、GUI、未来的世界系统）之间的通信。
+> 状态：已实现（olorua-sim 0.2.0，src/channel）。
+> 适用：olorua-sim（推理器，持有一局状态）与任意父进程（评测器、未来的世界系统）之间的通信。
 
 ## 0. 一句话
 
@@ -245,7 +245,7 @@ close 之后子进程退出（exit 0）。父进程直接关管道也算合法�
 ~~~
 olorua-sim.exe       推理器：只链 sim + agent + curl，无 SDL3、无 ImGui、无 GL
 olorua-test.exe      父进程之一：评测器
-olorua.exe           父进程之一：GUI
+（原 GUI 入口 olorua.exe 已在 0.2.0 移除，等待重构）
 ~~~
 
 src/channel 只依赖 sim（为了复用 Framework / Step_Trace / Command_Log 这些类型），
@@ -301,3 +301,16 @@ sim.step 的签名不变，sim.generate 不变——信道只是把同样的调�
 4. progress + cancel
 5. src/eval 接 Backend，默认仍走 InProc
 6. olorua-sim.exe 独立构建，确认不拖 SDL3
+
+## 14. 实现状态（0.2.0）
+
+| 项 | 状态 |
+|---|---|
+| envelope / payloads / serve | 已实现（src/channel） |
+| src/simserver（olorua-sim.exe） | 已实现：`--generator llm\|scripted`、`--config` |
+| 消息 | hello / open / step / inject / state / goto / undo / redo / save / cancel / close / ping 全部可用 |
+| 进度 | step.progress：started → system × N → committed |
+| 取消 | 协作式：cancel 置 wait_cancelled；scripted 生成器与 wait_round_remainder 检查 |
+| scripted 生成器 | 每系统每轮一条 AddParam(tick=round)；real_time_delta>0 时可按取消提前退出 |
+| 评测器 Backend | 已实现：src/eval/backend.odin（InProc + Channel，默认 InProc）；olorua-test `--backend channel` 走子进程 |
+| 客户端库 src/channel/client.odin | 已实现：起子进程、按 id 关联、进度回调、超时 |

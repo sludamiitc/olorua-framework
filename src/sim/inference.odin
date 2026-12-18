@@ -22,6 +22,7 @@ Model_Framework_Parameter :: struct {
 Model_System_State :: struct {
 	system_id : string `json:"system_id"`,
 	framework_param : Model_Framework_Parameter `json:"framework_param"`,
+	environment : Environment `json:"environment"`,
 	time_clock : f64 `json:"time_clock"`,
 	parameters : []Param `json:"parameters"`,
 	statement : string `json:"statement"`,
@@ -32,6 +33,8 @@ Context :: struct {
 	sessions : [dynamic]agent.Session,
 	agent_config : agent.Agent,
 	wait_cancelled : i32,
+	progress_sink : proc(user : rawptr, system_id : string, index : int, total : int, elapsed : f64),
+	progress_user : rawptr,
 }
 
 
@@ -112,6 +115,7 @@ model_state_json :: proc(fw : ^Framework, system : ^System) -> string {
 		framework_param = Model_Framework_Parameter{
 			time_delta = fw.framework_param.time_delta,
 		},
+		environment = fw.environment,
 		time_clock = system.time_clock,
 		parameters = system.parameters,
 		statement = system.statement,
@@ -178,9 +182,12 @@ generate :: proc(snapshot : ^Framework, req : ^Step_Request, raw : rawptr) -> (c
 		}
 	}
 
-	for worker_thread in threads {
+	for worker_thread, index in threads {
 		if worker_thread != nil {
 			thread.destroy(worker_thread)
+		}
+		if ctx.progress_sink != nil {
+			ctx.progress_sink(ctx.progress_user, snapshot.systems[index].system_id, index, len(threads), works[index].trace.elapsed)
 		}
 	}
 

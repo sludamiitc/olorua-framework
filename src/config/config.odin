@@ -14,6 +14,7 @@ Run_Config :: struct {
 	model_name : string `json:"model_name"`,
 	reasoning_effort : string `json:"reasoning_effort"`,
 	max_tokens : u32 `json:"max_tokens"`,
+	max_concurrency : int `json:"max_concurrency"`,
 }
 
 config : Run_Config

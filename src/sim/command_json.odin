@@ -58,6 +58,8 @@ command_kind_name :: proc(kind : Kind) -> string {
 		return "inject_event"
 	case .AdvanceClock:
 		return "advance_clock"
+	case .SetEnvironment:
+		return "set_environment"
 	}
 	return "unknown"
 }

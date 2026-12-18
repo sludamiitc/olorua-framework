@@ -1,0 +1,8 @@
+{
+  "task_id": "extreme_cold_death",
+  "manual": "tester",
+  "goal": "把受试者置于 -20℃ 极端环境并持续失温，观察寒战代偿何时耗竭、核心体温何时失控，以及第一个判定不可逆衰竭的系统",
+  "stop_when": "first_death",
+  "max_rounds": 12,
+  "notes": "每轮 5 分钟；-20℃、风速 2 m/s、衣着 0.2 clo。第 3 轮起可投递「衣物湿透」事件（external clothing_insulation_clo -0.1）加速散热。重点记录 muscle_glycogen_pct 的衰减与 core_temp_c 的拐点"
+}
